@@ -27,7 +27,10 @@ jobs:
         run: |
           $der = [Convert]::FromBase64String($env:RECIPIENT)
           [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\recipient.der", $der)
-          openssl x509 -inform DER -in "$env:RUNNER_TEMP\recipient.der" -out "$env:RUNNER_TEMP\recipient.pem" -checkend 0
+          # -checkend writes a status message instead of a PEM certificate.
+          openssl x509 -inform DER -in "$env:RUNNER_TEMP\recipient.der" -out "$env:RUNNER_TEMP\recipient.pem"
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid public certificate' }
+          openssl x509 -in "$env:RUNNER_TEMP\recipient.pem" -noout -checkend 0
           if ($LASTEXITCODE -ne 0) { throw 'Invalid or expired certificate' }
       - name: Build the desktop app and installer
         shell: powershell
