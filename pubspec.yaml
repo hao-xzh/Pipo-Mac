@@ -34,7 +34,8 @@ dependencies:
   flutter_inappwebview: 6.1.5
   file_selector_windows: ^0.9.3+5
   file_selector_platform_interface: ^2.6.2
-  image: ^4.8.0
+  # Keep the PNG decoder compatible with the locked archive 4.0.9 API.
+  image: 4.8.0
   onnxruntime: 1.4.1
 dev_dependencies:
   flutter_lints: ^6.0.0

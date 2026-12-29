@@ -163,7 +163,7 @@ pub fn edit_stem_json(raw: Value, control: &AnalysisControl) -> Result<Value> {
     }))
 }
 
-fn ensure_distinct(args: &EditArgs, input: &Metadata) -> Result<()> {
+fn ensure_distinct(args: &EditArgs, _input: &Metadata) -> Result<()> {
     match fs::metadata(&args.output_path) {
         Ok(output) => {
             ensure!(output.is_file(), "stem output must be a file");
@@ -175,7 +175,7 @@ fn ensure_distinct(args: &EditArgs, input: &Metadata) -> Result<()> {
             {
                 use std::os::unix::fs::MetadataExt;
                 ensure!(
-                    input.dev() != output.dev() || input.ino() != output.ino(),
+                    _input.dev() != output.dev() || _input.ino() != output.ino(),
                     "stem paths must be distinct"
                 );
             }
