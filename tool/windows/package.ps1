@@ -20,7 +20,7 @@ try {
         'Pipo.exe', 'flutter_windows.dll', 'pipo_apple_bridge.dll', 'onnxruntime.dll',
         'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll',
         'just_audio_windows_plugin.dll', 'audio_service_win_plugin.dll',
-        'flutter_inappwebview_windows_plugin.dll', 'flutter_secure_storage_windows_plugin.dll',
+        'WebView2Loader.dll', 'flutter_inappwebview_windows_plugin.dll', 'flutter_secure_storage_windows_plugin.dll',
         'data\icudtl.dat', 'data\app.so', 'data\flutter_assets\AssetManifest.bin'
     )
     foreach ($name in $required) {

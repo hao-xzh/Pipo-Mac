@@ -5,7 +5,6 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart' as inapp;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as path;
@@ -423,7 +422,6 @@ class _AuthorizeState extends State<_Authorize> {
   static final _hasWechat = RegExp(r'^wx[0-9a-fA-F]{16}$').hasMatch(wechatId);
   static final _redirect = Uri.https('y.qq.com', '/portal/wx_redirect.html');
   static const _loadFailed = '二维码加载失败，请检查网络后刷新';
-  static Future<inapp.WebViewEnvironment>? _windowsEnvironment;
   late Widget _webView;
   bool wechat = false, busy = false;
   bool _saving = false, _closed = false;
@@ -542,9 +540,19 @@ class _AuthorizeState extends State<_Authorize> {
       fail('扫码已超时，请刷新二维码后重试');
     });
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
-      _webView = const SizedBox.shrink();
-      unawaited(
-        _openWindows(uri, id, isActive, navigate, onTopLevelUrlChanged, fail),
+      _webView = _WindowsAuthorization(
+        key: ValueKey(id),
+        uri: uri,
+        redirect: _redirect,
+        onCallback: (url) {
+          if (!isActive()) return;
+          if (url == null || !_isCallback(url)) {
+            fail(_loadFailed);
+          } else {
+            receiveCallback(url, topLevel: true);
+            if (isActive()) fail(_loadFailed);
+          }
+        },
       );
       return;
     }
@@ -567,74 +575,6 @@ class _AuthorizeState extends State<_Authorize> {
       },
     );
     unawaited(_load(controller, delegate, uri, isActive, fail));
-  }
-
-  static Future<inapp.WebViewEnvironment> _createWindowsEnvironment() async {
-    final support = await getApplicationSupportDirectory();
-    // The plugin's debug events can contain authorization URLs and headers.
-    inapp.PlatformInAppWebViewController.debugLoggingSettings.enabled = false;
-    return inapp.WebViewEnvironment.create(
-      settings: inapp.WebViewEnvironmentSettings(
-        userDataFolder: path.join(support.path, 'qq_webview2'),
-      ),
-    );
-  }
-
-  Future<void> _openWindows(
-    Uri uri,
-    int id,
-    bool Function() isActive,
-    NavigationDecision Function(Uri?, {required bool topLevel}) navigate,
-    void Function(Uri?) onTopLevelUrlChanged,
-    void Function(String) fail,
-  ) async {
-    final pending = _windowsEnvironment ??= _createWindowsEnvironment();
-    final inapp.WebViewEnvironment environment;
-    try {
-      environment = await pending;
-    } catch (_) {
-      if (identical(_windowsEnvironment, pending)) _windowsEnvironment = null;
-      fail(_loadFailed);
-      return;
-    }
-    if (!isActive()) return;
-    setState(() {
-      _webView = inapp.InAppWebView(
-        key: ValueKey(id),
-        webViewEnvironment: environment,
-        initialSettings: inapp.InAppWebViewSettings(
-          javaScriptEnabled: true,
-          useShouldOverrideUrlLoading: true,
-        ),
-        onWebViewCreated: (controller) async {
-          try {
-            if (!isActive()) return;
-            await controller.loadUrl(
-              urlRequest: inapp.URLRequest(url: inapp.WebUri.uri(uri)),
-            );
-          } catch (_) {
-            fail(_loadFailed);
-          }
-        },
-        shouldOverrideUrlLoading: (_, nav) async {
-          final decision = navigate(
-            nav.request.url?.uriValue,
-            topLevel: nav.isForMainFrame,
-          );
-          return decision == NavigationDecision.navigate
-              ? inapp.NavigationActionPolicy.ALLOW
-              : inapp.NavigationActionPolicy.CANCEL;
-        },
-        onUpdateVisitedHistory: (_, url, _) =>
-            onTopLevelUrlChanged(url?.uriValue),
-        onReceivedError: (_, request, error) {
-          if (request.isForMainFrame == true &&
-              error.type != inapp.WebResourceErrorType.CANCELLED) {
-            fail(_loadFailed);
-          }
-        },
-      );
-    });
   }
 
   Future<void> _load(
@@ -736,7 +676,13 @@ class _AuthorizeState extends State<_Authorize> {
                 if (error != null)
                   Text(error!, style: const TextStyle(color: muted)),
                 if (busy) const LinearProgressIndicator(),
-                Expanded(child: _webView),
+                Expanded(
+                  child:
+                      defaultTargetPlatform == TargetPlatform.windows &&
+                          (busy || error != null)
+                      ? const SizedBox.shrink()
+                      : _webView,
+                ),
               ],
             ),
           ),
@@ -744,4 +690,91 @@ class _AuthorizeState extends State<_Authorize> {
       ),
     ),
   );
+}
+
+// WebView2 owns a child HWND on Windows. The Flutter route still owns the
+// authorization attempt, its timeout and the exact space below the controls.
+class _WindowsAuthorization extends StatefulWidget {
+  const _WindowsAuthorization({
+    super.key,
+    required this.uri,
+    required this.redirect,
+    required this.onCallback,
+  });
+
+  final Uri uri, redirect;
+  final ValueChanged<Uri?> onCallback;
+
+  @override
+  State<_WindowsAuthorization> createState() => _WindowsAuthorizationState();
+}
+
+class _WindowsAuthorizationState extends State<_WindowsAuthorization> {
+  static const _channel = MethodChannel('pipo/qq_webview');
+  static int _nextId = 0;
+  final int _id = ++_nextId;
+  Rect? _bounds;
+  bool _opening = false, _sent = false;
+
+  Future<void> _place() async {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || box.size.isEmpty) return;
+    final scale = View.of(context).devicePixelRatio;
+    final bounds = box.localToGlobal(Offset.zero) * scale & (box.size * scale);
+    if (bounds == _bounds) return;
+    _bounds = bounds;
+    try {
+      if (_sent) {
+        await _channel.invokeMethod<void>('resize', _placement());
+        return;
+      }
+      if (_opening) return;
+      _opening = true;
+      final support = await getApplicationSupportDirectory();
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      _sent = true;
+      final url = await _channel.invokeMethod<String>('open', {
+        ..._placement(),
+        'url': widget.uri.toString(),
+        'redirect': widget.redirect.toString(),
+        'profile': path.join(support.path, 'qq_webview2'),
+      });
+      if (mounted) widget.onCallback(url == null ? null : Uri.tryParse(url));
+    } on Exception {
+      if (mounted) widget.onCallback(null);
+    }
+  }
+
+  Map<String, int> _placement() => {
+    'id': _id,
+    'left': _bounds!.left.round(),
+    'top': _bounds!.top.round(),
+    'right': _bounds!.right.round(),
+    'bottom': _bounds!.bottom.round(),
+  };
+
+  @override
+  void dispose() {
+    if (_sent) unawaited(_channel.invokeMethod<void>('close', {'id': _id}));
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final route = ModalRoute.of(context);
+    MediaQuery.sizeOf(context);
+    MediaQuery.devicePixelRatioOf(context);
+    return AnimatedBuilder(
+      animation: route?.animation ?? kAlwaysCompleteAnimation,
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, constraints) {
+          if (route?.animation?.isCompleted ?? true) {
+            WidgetsBinding.instance.addPostFrameCallback((_) => _place());
+          }
+          return const SizedBox.expand();
+        },
+      ),
+    );
+  }
 }

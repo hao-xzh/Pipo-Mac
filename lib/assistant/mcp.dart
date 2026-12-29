@@ -40,7 +40,7 @@ class _AssistantMcp {
   ];
   static const _modern = '2026-07-28';
   static const _versions = [_modern, ..._legacy];
-  static const _serverInfo = {'name': 'Pipo', 'version': '0.4.34'};
+  static const _serverInfo = {'name': 'Pipo', 'version': '0.4.35'};
   static const _capabilities = {'tools': {}};
 
   static const _quick = {

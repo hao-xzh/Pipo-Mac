@@ -58,6 +58,13 @@ add_subdirectory("runner")
 include(flutter/generated_plugins.cmake)
 include(fix_audio_clip.cmake)
 
+# Reuse the WebView2 SDK pinned by flutter_inappwebview_windows. The login
+# route embeds its windowed controller directly, without a capture texture.
+set(webview_sdk "${CMAKE_BINARY_DIR}/packages/Microsoft.Web.WebView2/build/native")
+add_dependencies(${BINARY_NAME} flutter_inappwebview_windows_DEPENDENCIES_DOWNLOAD)
+target_include_directories(${BINARY_NAME} SYSTEM PRIVATE "${webview_sdk}/include")
+target_link_libraries(${BINARY_NAME} PRIVATE "${webview_sdk}/x64/WebView2Loader.dll.lib")
+
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can
 # run in place. This is done instead of making a separate bundle (as on Linux)

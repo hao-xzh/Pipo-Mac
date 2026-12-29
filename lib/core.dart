@@ -301,7 +301,7 @@ class _MusicCover extends ImageProvider<Uri> {
   final Uri uri;
   static final _client = IOClient(
     HttpClient()
-      ..userAgent = 'Pipo/0.4.34'
+      ..userAgent = 'Pipo/0.4.35'
       ..connectionTimeout = const Duration(seconds: 8)
       ..maxConnectionsPerHost = 6,
   );

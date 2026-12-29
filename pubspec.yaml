@@ -1,7 +1,7 @@
 name: pipo
 description: Pipo for macOS and Windows, a desktop music player with a CD library, synchronized lyrics and a music assistant.
 publish_to: none
-version: 0.4.34+63
+version: 0.4.35+64
 environment:
   sdk: ^3.11.0
 dependencies:

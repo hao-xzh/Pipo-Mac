@@ -29,6 +29,10 @@ bool FlutterWindow::OnCreate() {
       std::make_unique<VoiceOutput>(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  qq_webview_ = std::make_unique<QqWebView>(
+      flutter_controller_->view()->GetNativeWindow(),
+      flutter_controller_->engine()->messenger());
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -42,6 +46,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  qq_webview_.reset();
   voice_output_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;

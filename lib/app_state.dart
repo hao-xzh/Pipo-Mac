@@ -333,7 +333,7 @@ class AppState extends PlaybackEngine {
 
   @override
   Future<String> diagnosticsText() async => [
-    'Pipo 0.4.34 (63)',
+    'Pipo 0.4.35 (64)',
     Platform.operatingSystemVersion,
     '${accounts.keys.join(", ")} · ${playlists.length} playlists · ${queue.length} queued',
     ..._log,
