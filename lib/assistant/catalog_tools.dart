@@ -442,7 +442,11 @@ final _selectTracksTool = _Tool(
   '选择歌曲',
   'Select real tracks without changing playback. Returns a validated draft_id and ordered track keys. '
       'For exact_track provide the ordered requested_tracks. For exact_catalog use verified album names in catalog. '
-      'Use strict_semantics only for mandatory genre/language constraints. Missing evidence is reported.',
+      'Use strict_semantics only for mandatory genre/language constraints. Missing evidence is reported. '
+      'For a new local desktop queue, same_intent is the default even if the user requests a number of songs or names specific songs. '
+      'Use disabled only if the user asks to stop, limits listening to only those songs or a fixed total, or specifies a closer. '
+      'Use single_loop for explicit single-track repeat. Insertions do not change the active continuation. '
+      'Use artist_focus for artists the user actually asks to hear, and contextual_continuation for similar or reference artists.',
   {
     'intent_mode': _choice([
       'exact_catalog',
@@ -507,6 +511,37 @@ final _selectTracksTool = _Tool(
   },
 );
 
+final _directSelectionFields = <String, dynamic>{
+  for (final key in [
+    'intent_mode',
+    'artists',
+    'artist_scope',
+    'include_artists',
+    'playlist_name',
+    'catalog',
+    'exclude_terms',
+    'genres',
+    'languages',
+    'moods',
+    'scenes',
+    'strict_semantics',
+    'similar',
+    'reference_context',
+    'use_current_style_anchor',
+    'requested_tracks',
+    'target_title',
+    'target_artist',
+    'must_include',
+    'must_include_titles',
+    'first_track',
+    'closer',
+    'closer_title',
+    'continuation_mode',
+    'count',
+  ])
+    key: _selectTracksTool.fields[key],
+};
+
 class _TrackRequirement {
   const _TrackRequirement(this.title, this.artist);
 
@@ -521,70 +556,285 @@ class _TrackRequirement {
   bool matches(Track track) =>
       title.isNotEmpty &&
       _normalized(title) == _normalized(track.title) &&
-      (artist.isEmpty || _artistMatches(track, artist));
+      (artist.isEmpty || selectionArtistMatches(track, artist));
 }
 
-bool _artistMatches(Track track, String artist) {
-  final target = _normalized(artist);
-  if (target.isEmpty) return false;
-  return [
-    track.artist,
-    ...track.artist.split(
-      RegExp(r'[,，、/]|s+(?:&|feat.?|ft.?)s+', caseSensitive: false),
-    ),
-  ].any((credit) => _normalized(credit) == target);
+// Only facts used by continuation belong in the player snapshot.
+const _continuationTerms = [
+  'artists',
+  'include_artists',
+  'exclude_terms',
+  'genres',
+  'languages',
+  'moods',
+  'scenes',
+];
+
+String _selectionTerm(Object? value) {
+  final term = _string(value);
+  return term.length <= 160 && !RegExp(r'[\r\n]|://').hasMatch(term)
+      ? term
+      : '';
 }
 
-List<String> _catalogStrings(Object? row) => row is List
-    ? row
-          .whereType<String>()
-          .map((value) => value.trim())
-          .where((value) => value.isNotEmpty)
-          .toList()
-    : [];
-
-Iterable<String> _tags(Track song, Iterable<String> keys) sync* {
-  for (final key in keys) {
-    final value = song.extra[key];
-    if (value is String && value.trim().isNotEmpty) yield value;
-    if (value is List) {
-      yield* value.whereType<String>().where((tag) => tag.trim().isNotEmpty);
-    }
+bool _namedInRequest(String text, String name) {
+  final key = _normalized(name);
+  if (key.isEmpty) return false;
+  if (RegExp(r'^[a-z0-9]+$').hasMatch(key)) {
+    final pattern = name
+        .trim()
+        .split(RegExp(r'\s+'))
+        .map(RegExp.escape)
+        .join(r'\s+');
+    return RegExp(
+      '(?<![a-z0-9])$pattern(?![a-z0-9])',
+      caseSensitive: false,
+    ).hasMatch(text);
   }
+  return _normalized(text).contains(key);
 }
 
-const _trackDimensions = <String, List<String>>{
-  'genres': ['genres', 'genre', 'styles'],
-  'languages': ['languages', 'language', 'vocalLanguage'],
-  'moods': ['moods', 'mood', 'tags'],
-  'scenes': ['scenes', 'scene', 'tags'],
-};
+List<String> _namedArtists(Json args, String userText) {
+  final mode = _string(args['intent_mode']);
+  final artists = selectionTerms(args['artists']);
+  final primaryIsNamed =
+      mode == 'artist_focus' &&
+      args['artist_scope'] != 'Similar' &&
+      args['similar'] != true &&
+      _string(args['reference_context']).isEmpty &&
+      args['use_current_style_anchor'] != true;
+  final referenceKeys = artists.expand(musicArtistKeys).toSet();
+  return [
+        if (primaryIsNamed) ...artists,
+        ...selectionTerms(args['include_artists']).where(
+          (artist) =>
+              primaryIsNamed ||
+              !musicArtistKeys(artist).any(referenceKeys.contains),
+        ),
+      ]
+      .where(
+        (artist) =>
+            _namedInRequest(userText, artist) ||
+            musicArtistKeys(
+              artist,
+            ).any((name) => _namedInRequest(userText, name)),
+      )
+      .toSet()
+      .toList();
+}
 
-String _metadataTerm(String value) {
-  final normalized = _normalized(value);
-  return const {
-        '中文': 'chinese',
-        '华语': 'chinese',
-        'zh': 'chinese',
-        'zhcn': 'mandarin',
-        'cmn': 'mandarin',
-        'yue': 'cantonese',
-        '国语': 'mandarin',
-        '普通话': 'mandarin',
-        '英文': 'english',
-        '英语': 'english',
-        '粤语': 'cantonese',
-        '广东话': 'cantonese',
-        '日语': 'japanese',
-        '日文': 'japanese',
-        '韩语': 'korean',
-        '韩文': 'korean',
-      }[normalized] ??
-      normalized;
+Json _continuationGoal(Json args, List<String> namedArtists) {
+  final catalog = _json(args['catalog']);
+  final catalogName = _selectionTerm(catalog['name']);
+  final artistFocus =
+      args['intent_mode'] == 'artist_focus' &&
+      args['artist_scope'] != 'Similar';
+  final terms = <String, List<String>>{};
+  for (final key in _continuationTerms) {
+    final explicitOnly =
+        key == 'include_artists' || key == 'artists' && artistFocus;
+    final values = selectionTerms(args[key])
+        .where((term) => !explicitOnly || namedArtists.contains(term))
+        .map(_selectionTerm)
+        .where((term) => term.isNotEmpty)
+        .toList();
+    if (values.isNotEmpty) terms[key] = values;
+  }
+  return {
+    for (final key in [
+      'intent_mode',
+      'artist_scope',
+      'playlist_name',
+      'reference_context',
+    ])
+      if (_selectionTerm(args[key]).isNotEmpty) key: _selectionTerm(args[key]),
+    if (artistFocus && _selectionTerm(args['artist_scope']).isEmpty)
+      'artist_scope': 'Strict',
+    for (final key in [
+      'strict_semantics',
+      'similar',
+      'use_current_style_anchor',
+    ])
+      if (args[key] == true) key: true,
+    ...terms,
+    if (catalogName.isNotEmpty)
+      'catalog': {
+        'name': catalogName,
+        'aliases': selectionTerms(
+          catalog['aliases'],
+        ).map(_selectionTerm).where((term) => term.isNotEmpty).toList(),
+      },
+  };
+}
+
+String _continuationMode(Json args, {String fallback = 'same_intent'}) {
+  if (_string(_json(args['closer'])['title']).isNotEmpty ||
+      _string(args['closer_title']).isNotEmpty) {
+    return 'disabled';
+  }
+  return switch (args['continuation_mode']) {
+    'disabled' => 'disabled',
+    'single_loop' => 'single_loop',
+    'same_intent' => 'same_intent',
+    _ => fallback,
+  };
+}
+
+List<_TrackRequirement> _namedTracks(Json args, String userText) {
+  final isReference =
+      args['similar'] == true ||
+      args['artist_scope'] == 'Similar' ||
+      args['intent_mode'] == 'contextual_continuation' ||
+      _string(args['reference_context']).isNotEmpty ||
+      args['use_current_style_anchor'] == true;
+  return [
+    if (!isReference)
+      _TrackRequirement(
+        _string(args['target_title']),
+        _string(args['target_artist']),
+      ),
+    for (final key in ['requested_tracks', 'must_include'])
+      ..._storedObjects(args[key]).map(_TrackRequirement.fromJson),
+    for (final title in selectionTerms(args['must_include_titles']))
+      _TrackRequirement(title, ''),
+    _TrackRequirement.fromJson(_json(args['first_track'])),
+    _TrackRequirement.fromJson(_json(args['closer'])),
+    _TrackRequirement(_string(args['closer_title']), ''),
+  ].where((track) => _namedInRequest(userText, track.title)).toList();
+}
+
+bool _namedCatalogTrack(Track track, Json args, String userText) {
+  if (args['intent_mode'] != 'exact_catalog') return false;
+  final catalog = _json(args['catalog']);
+  final names = [
+    _string(catalog['name']),
+    ...selectionTerms(catalog['aliases']),
+  ];
+  return names.any((name) => _namedInRequest(userText, name)) &&
+      names.any((name) => _normalized(name) == _normalized(track.album));
+}
+
+bool _directlyNamedTrack(Track track, String userText) {
+  final text = _normalized(userText);
+  final title = _normalized(track.title);
+  final artist = _normalized(track.artist);
+  if (title.isEmpty) return false;
+  final named = text.replaceFirst(
+    RegExp(r'^(?:播放|我想听|想听|只听|只放|就听|听一下|切到|听|播|放|pleaseplay|play)'),
+    '',
+  );
+  return named == title ||
+      named == '$artist的$title' ||
+      named == '$title$artist';
 }
 
 extension _SelectionTools on _ToolTurn {
-  Future<Json> _selectTracks(Json args, bool Function()? valid) async {
+  Json? _draftPolicyForTracks(List<Track> tracks) {
+    final receipt = _task?.receipts.values.where((row) {
+      if (row['status'] != 'validated') return false;
+      final policy = _json(row['draft_policy']);
+      if (policy['operation'] == 'insert_next') return false;
+      final keys = _storedObjects(
+        row['tracks'],
+      ).map((track) => track['key']).toList();
+      return listEquals(keys, tracks.map((track) => track.key).toList());
+    }).lastOrNull;
+    return receipt == null ? null : _json(receipt['draft_policy']);
+  }
+
+  Json? _queueSelectionIssue(
+    List<Track> tracks,
+    Json args,
+    String userText,
+    Json? policy,
+    Set<String> requested,
+  ) {
+    final direct = policy == null;
+    final goal = direct ? args : _json(policy['goal']);
+    final namedArtists = direct
+        ? _namedArtists(args, userText)
+        : selectionTerms(policy['requested_artists']);
+    final namedTracks = direct
+        ? _namedTracks(args, userText)
+        : const <_TrackRequirement>[];
+    final requestedKeys = selectionTerms(
+      policy?['requested_track_keys'],
+    ).toSet();
+    final catalog = selectionCatalogNames(goal);
+    final dimensions = selectionDimensions(goal);
+    final excludes = selectionExcludes(goal);
+    final artists = selectionTerms(goal['artists']);
+    final strictArtist =
+        goal['artist_scope'] == 'Strict' ||
+        (goal['intent_mode'] == 'artist_focus' && goal['artist_scope'] == null);
+    final artistScope = [
+      ...artists,
+      ...selectionTerms(goal['include_artists']),
+    ];
+    final rejected = tracks.where((track) {
+      final named =
+          requestedKeys.contains(track.key) ||
+          namedTracks.any((item) => item.matches(track)) ||
+          (direct && _namedCatalogTrack(track, args, userText)) ||
+          (direct && _directlyNamedTrack(track, userText)) ||
+          (direct &&
+              goal['intent_mode'] == 'exact_track' &&
+              _namedInRequest(userText, track.title));
+      if (named) requested.add(track.key);
+      return !app.allowsRecommendation(
+            track,
+            requestedArtists: namedArtists,
+            specificallyRequested: named,
+          ) ||
+          (strictArtist &&
+              artists.isNotEmpty &&
+              !artistScope.any((a) => selectionArtistMatches(track, a))) ||
+          excludedFromSelection(track, excludes) ||
+          (catalog.isNotEmpty && !catalog.contains(_normalized(track.album))) ||
+          (goal['strict_semantics'] == true &&
+              !matchesStrictDimensions(track, dimensions));
+    }).toList();
+    if (rejected.isNotEmpty) {
+      return {
+        'ok': false,
+        'status': 'recommendation_selection_mismatch',
+        'message': '部分曲目不符合当前口味或本轮选曲条件，请核对后重新选曲。',
+        'rejected_tracks': rejected.take(12).map(_trackRow).toList(),
+      };
+    }
+    final count = args['count'];
+    if (count is int && count != tracks.length) {
+      return _failed('提交的曲目数与指定数量不同。');
+    }
+    if (direct) {
+      final requested = _storedObjects(
+        args['requested_tracks'],
+      ).map(_TrackRequirement.fromJson).toList();
+      final first = _TrackRequirement.fromJson(_json(args['first_track']));
+      final closer = _TrackRequirement.fromJson(_json(args['closer']));
+      if ((args['intent_mode'] == 'exact_track' &&
+              requested.isNotEmpty &&
+              (requested.length != tracks.length ||
+                  requested.indexed.any(
+                    (row) => !row.$2.matches(tracks[row.$1]),
+                  ))) ||
+          (first.title.isNotEmpty && !first.matches(tracks.first)) ||
+          (closer.title.isNotEmpty && !closer.matches(tracks.last)) ||
+          (_string(args['closer_title']).isNotEmpty &&
+              _normalized(_string(args['closer_title'])) !=
+                  _normalized(tracks.last.title))) {
+        return _failed('提交的曲序与指定曲目或首尾约束不同。');
+      }
+    }
+    return null;
+  }
+
+  Future<Json> _selectTracks(
+    Json args,
+    String userText,
+    bool Function()? valid,
+  ) async {
+    final local = _localAssistantQueue;
     final mode = _string(args['intent_mode']);
     final operation = _string(args['operation']);
     final playlist = _string(args['playlist_name']);
@@ -592,10 +842,7 @@ extension _SelectionTools on _ToolTurn {
     final strict = args['strict_semantics'] == true;
     final exact = mode == 'exact_track';
     final catalog = _json(args['catalog']);
-    final catalogNames = [
-      _string(catalog['name']),
-      ..._catalogStrings(catalog['aliases']),
-    ].map(_normalized).where((name) => name.isNotEmpty).toSet();
+    final catalogNames = selectionCatalogNames(args);
     if (mode == 'exact_catalog' && catalogNames.isEmpty) {
       return _failed('需要可和专辑元数据核对的完整目录名称。');
     }
@@ -621,7 +868,7 @@ extension _SelectionTools on _ToolTurn {
         ? _storedObjects(
             args['must_include'],
           ).map(_TrackRequirement.fromJson).toList()
-        : _catalogStrings(
+        : selectionTerms(
             args['must_include_titles'],
           ).map((title) => _TrackRequirement(title, '')).toList();
     final first = _TrackRequirement.fromJson(_json(args['first_track']));
@@ -645,37 +892,33 @@ extension _SelectionTools on _ToolTurn {
       return _failed('曲目数应为 1–50，精确列表的数量需与指定曲目数一致。');
     }
 
-    final artists = _catalogStrings(args['artists']);
-    final includedArtists = _catalogStrings(args['include_artists']);
-    final excludes = _catalogStrings(
-      args['exclude_terms'],
-    ).map(_normalized).where((term) => term.isNotEmpty).toList();
+    final artists = selectionTerms(args['artists']);
+    final includedArtists = selectionTerms(args['include_artists']);
+    final excludes = selectionExcludes(args);
     final artistScope =
         args['artist_scope'] ?? (mode == 'artist_focus' ? 'Strict' : 'Focus');
-    final dimensions = <String, Set<String>>{
-      for (final key in _trackDimensions.keys)
-        if (_catalogStrings(args[key]).isNotEmpty)
-          key: _catalogStrings(args[key]).map(_metadataTerm).toSet(),
-    };
-    bool evidence(Track track, String dimension) {
-      final targets = dimensions[dimension]!;
-      return _tags(track, _trackDimensions[dimension]!).map(_metadataTerm).any((
-        value,
-      ) {
-        return targets.contains(value) ||
-            (dimension == 'languages' &&
-                targets.contains('chinese') &&
-                const {
-                  'mandarin',
-                  'cantonese',
-                  'hakka',
-                  'minnan',
-                }.contains(value));
-      });
-    }
+    final namedArtists = local ? _namedArtists(args, userText) : <String>[];
+    final namedTracks = local
+        ? _namedTracks(args, userText)
+        : <_TrackRequirement>[];
+    final namedPlaylist =
+        local && mode == 'playlist' && _namedInRequest(userText, playlist);
+    bool specificallyRequested(Track track) =>
+        namedPlaylist ||
+        namedTracks.any((item) => item.matches(track)) ||
+        _namedCatalogTrack(track, args, userText);
+    final dimensions = selectionDimensions(args);
+    bool evidence(Track track, String dimension) =>
+        hasSelectionDimension(track, dimension, dimensions[dimension]!);
 
     bool eligible(Track track) =>
         AppleMusic.supportsProvider(track.provider) &&
+        (!local ||
+            app.allowsRecommendation(
+              track,
+              requestedArtists: namedArtists,
+              specificallyRequested: specificallyRequested(track),
+            )) &&
         (catalogNames.isEmpty ||
             catalogNames.contains(_normalized(track.album))) &&
         (artistScope != 'Strict' ||
@@ -683,22 +926,9 @@ extension _SelectionTools on _ToolTurn {
             [
               ...artists,
               ...includedArtists,
-            ].any((artist) => _artistMatches(track, artist))) &&
-        !excludes.any(
-          (term) => [
-            track.title,
-            track.artist,
-            track.album,
-            ..._tags(track, _trackDimensions.values.expand((fields) => fields)),
-          ].any((text) => _normalized(text).contains(term)),
-        ) &&
-        (!strict ||
-            dimensions.keys
-                .where(
-                  (dimension) =>
-                      dimension == 'genres' || dimension == 'languages',
-                )
-                .every((dimension) => evidence(track, dimension)));
+            ].any((artist) => selectionArtistMatches(track, artist))) &&
+        !excludedFromSelection(track, excludes) &&
+        (!strict || matchesStrictDimensions(track, dimensions));
 
     final reference = _string(args['reference_context']);
     final anchor = switch (reference) {
@@ -710,7 +940,10 @@ extension _SelectionTools on _ToolTurn {
     };
     final anchorGenres = anchor == null
         ? <String>{}
-        : _tags(anchor, _trackDimensions['genres']!).map(_metadataTerm).toSet();
+        : selectionTags(
+            anchor,
+            selectionFields['genres']!,
+          ).map(selectionMetadataTerm).toSet();
     final makeRelative =
         mode == 'contextual_continuation' ||
         artistScope == 'Similar' ||
@@ -749,7 +982,7 @@ extension _SelectionTools on _ToolTurn {
           (candidate) => eligible(candidate) && track.matches(candidate),
         ))
           track.query,
-      ..._catalogStrings(catalog['search_queries']).take(4),
+      ...selectionTerms(catalog['search_queries']).take(4),
       ...artists,
       ...includedArtists,
       if (query.isNotEmpty &&
@@ -782,20 +1015,27 @@ extension _SelectionTools on _ToolTurn {
     }
     if (valid?.call() == false) return _failed('已停止当前选曲。');
 
-    final considered = _distinct(initial).where(eligible).toList();
+    final eligibleTracks = _distinct(initial).where(eligible).toList();
+    // Preserve an explicit playlist or sequence. For an open request, taste
+    // breaks ties after satisfying the current turn's constraints.
+    final considered = local && !exact && playlist.isEmpty
+        ? app.rankEligibleTracks(eligibleTracks)
+        : eligibleTracks;
     int rank(Track track) {
       var score = 0;
-      if (artists.any((artist) => _artistMatches(track, artist))) score += 5;
+      if (artists.any((artist) => selectionArtistMatches(track, artist))) {
+        score += 5;
+      }
       if (dimensions.keys.any((key) => evidence(track, key))) {
         score +=
             dimensions.keys.where((key) => evidence(track, key)).length * 3;
       }
       if (makeRelative &&
           anchorGenres.isNotEmpty &&
-          _tags(
+          selectionTags(
             track,
-            _trackDimensions['genres']!,
-          ).map(_metadataTerm).any(anchorGenres.contains)) {
+            selectionFields['genres']!,
+          ).map(selectionMetadataTerm).any(anchorGenres.contains)) {
         score += 4;
       }
       if (query.isNotEmpty && _matches(track, query.toLowerCase())) score += 2;
@@ -842,7 +1082,7 @@ extension _SelectionTools on _ToolTurn {
         if (!selected.any(item.matches)) missing.add(item.query);
       }
       for (final artist in includedArtists) {
-        if (!selected.any((item) => _artistMatches(item, artist))) {
+        if (!selected.any((item) => selectionArtistMatches(item, artist))) {
           missing.add(artist);
         }
       }
@@ -869,11 +1109,11 @@ extension _SelectionTools on _ToolTurn {
         if ([
           ...selected,
           ?closed,
-        ].any((item) => _artistMatches(item, artist))) {
+        ].any((item) => selectionArtistMatches(item, artist))) {
           continue;
         }
         final song = candidates
-            .where((item) => _artistMatches(item, artist))
+            .where((item) => selectionArtistMatches(item, artist))
             .firstOrNull;
         if (song == null) {
           missing.add(artist);
@@ -914,13 +1154,27 @@ extension _SelectionTools on _ToolTurn {
       };
     }
     final id = _localId('selection');
+    final policy = {
+      'operation': operation,
+      'preserve_current': args['preserve_current'] == true,
+      'jump_to_inserted': args['jump_to_inserted'] == true,
+      'continuation_mode': local
+          ? _continuationMode(args)
+          : _string(args['continuation_mode']),
+      if (local) ...{
+        'goal': _continuationGoal(args, namedArtists),
+        'requested_artists': namedArtists,
+        'requested_track_keys': selected
+            .where(specificallyRequested)
+            .map((track) => track.key)
+            .toList(),
+        if (closer.title.isNotEmpty) 'has_closer': true,
+      },
+    };
     final draft = (
       tracks: selected,
       scope: _shared.owner._accountScope,
-      operation: operation,
-      preserveCurrent: args['preserve_current'] == true,
-      jump: args['jump_to_inserted'] == true,
-      continuation: _string(args['continuation_mode']),
+      policy: policy,
     );
     if (_shared.selectionDrafts.length >= 24) {
       _shared.selectionDrafts.remove(_shared.selectionDrafts.keys.first);
@@ -933,12 +1187,7 @@ extension _SelectionTools on _ToolTurn {
       'draftId': id,
       'tracks': selected.map(_trackRow).toList(),
       'count': selected.length,
-      'draft_policy': {
-        'operation': draft.operation,
-        'preserve_current': draft.preserveCurrent,
-        'jump_to_inserted': draft.jump,
-        'continuation_mode': draft.continuation,
-      },
+      'draft_policy': policy,
       'unverified_dimensions': unspecified,
       if (makeRelative)
         'similarity_basis': anchorGenres.isEmpty
@@ -951,13 +1200,21 @@ extension _SelectionTools on _ToolTurn {
     };
   }
 
-  Future<Json> _commitSelected(Json args, List<Track>? cards) async {
+  Future<Json> _commitSelected(
+    Json args,
+    List<Track>? cards,
+    String userText,
+  ) async {
     final id = _string(args['draft_id']);
     if (id.isEmpty) {
       if ((args['track_keys'] as List? ?? []).isEmpty) {
         return _failed('需要已验证草稿或有序曲目编号。');
       }
-      return _playback({...args, 'operation': 'replace'}, cards);
+      return _playback(
+        {...args, 'operation': 'replace'},
+        cards,
+        userText: userText,
+      );
     }
     final fromMemory = _shared.selectionDrafts[id];
     final receipt = _task?.receipts.values
@@ -982,25 +1239,29 @@ extension _SelectionTools on _ToolTurn {
       return _failed('提交的曲序与已验证草稿不同。');
     }
     _remember(tracks);
-    final policy = _json(receipt?['draft_policy']);
-    final operation = fromMemory?.operation ?? _string(policy['operation']);
-    final preserve =
-        fromMemory?.preserveCurrent ?? policy['preserve_current'] == true;
-    final jump = fromMemory?.jump ?? policy['jump_to_inserted'] == true;
-    final applied = await _playback({
-      'operation': operation == 'insert_next' ? 'insert' : 'replace',
-      'expected_revision': args['expected_revision'],
-      'operation_id': args['operation_id'],
-      'track_keys': keys,
-      'preserve_current': operation != 'play_now' && preserve,
-      'jump': jump,
-    }, cards);
+    final policy = fromMemory?.policy ?? _json(receipt?['draft_policy']);
+    final operation = _string(policy['operation']);
+    final preserve = policy['preserve_current'] == true;
+    final jump = policy['jump_to_inserted'] == true;
+    final applied = await _playback(
+      {
+        'operation': operation == 'insert_next' ? 'insert' : 'replace',
+        'expected_revision': args['expected_revision'],
+        'operation_id': args['operation_id'],
+        'track_keys': keys,
+        'preserve_current': operation != 'play_now' && preserve,
+        'jump': jump,
+        if (_localAssistantQueue && args.containsKey('continuation_mode'))
+          'continuation_mode': args['continuation_mode'],
+      },
+      cards,
+      userText: userText,
+      selectionPolicy: policy,
+    );
     if (applied['ok'] == true) {
-      // Selection policy is returned explicitly when the legacy playback host cannot enforce it.
       applied['draft_id'] = id;
-      final continuation =
-          fromMemory?.continuation ?? _string(policy['continuation_mode']);
-      if (continuation.isNotEmpty) {
+      final continuation = _string(policy['continuation_mode']);
+      if (!_localAssistantQueue && continuation.isNotEmpty) {
         applied['continuation_mode_requested'] = continuation;
       }
     }
@@ -1008,11 +1269,4 @@ extension _SelectionTools on _ToolTurn {
   }
 }
 
-typedef _SelectionDraft = ({
-  List<Track> tracks,
-  String scope,
-  String operation,
-  bool preserveCurrent,
-  bool jump,
-  String continuation,
-});
+typedef _SelectionDraft = ({List<Track> tracks, String scope, Json policy});

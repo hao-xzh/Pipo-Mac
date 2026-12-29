@@ -18,32 +18,39 @@
      } else if (method_call.method_name().compare("disposePlayer") == 0) {
 --- a/player.hpp
 +++ b/player.hpp
-@@ -101,5 +101,5 @@
+@@ -16,4 +16,5 @@
+
+ #include "platform_thread.hpp"
++#include "pipo_transition.h"
+ #include "uri_utils.hpp"
+
+@@ -101,5 +102,5 @@
 
    JustAudioEventSink(flutter::BinaryMessenger* messenger, const std::string& id) {
 -    auto event_channel =
 +    event_channel =
        std::make_unique<flutter::EventChannel<flutter::EncodableValue>>(messenger, id, &flutter::StandardMethodCodec::GetInstance());
 
-@@ -116,4 +116,6 @@
+@@ -116,4 +117,6 @@
    }
 
 +  void Detach() { event_channel->SetStreamHandler(nullptr); }
 +
    void Success(const EncodableValue& event) {
      if (sink) {
-@@ -129,4 +131,5 @@
+@@ -129,4 +132,5 @@
    }
  private:
 +  std::unique_ptr<flutter::EventChannel<flutter::EncodableValue>> event_channel;
    std::unique_ptr<flutter::EventSink<>> sink = nullptr;
  };
-@@ -150,20 +153,30 @@
+@@ -150,20 +154,32 @@
    bool source_set_ = false;
 
 -  void Dispose() {
 +  using Result = std::unique_ptr<flutter::MethodResult<EncodableValue>>;
 +  Result loading_;
++  std::shared_ptr<PipoTransition> transition_;
 +
 +  void Dispose() noexcept {
      if (disposed_) return;
@@ -56,6 +63,7 @@
 -    // Not at engine shutdown: the messenger's engine is already gone, and
 -    // unregistering dereferences it. The engine drops its handlers with it.
 +    life_.reset();
++    transition_.reset();
 +    // The engine drops all channels at shutdown. During a normal switch we
 +    // must remove both the method and stream handlers before freeing them.
      if (!engine_shutting_down_) {
@@ -81,7 +89,7 @@
 +    }
    }
  public:
-@@ -231,5 +244,8 @@
+@@ -231,5 +247,8 @@
      // Callers that want OS controls should publish them deliberately, which on
      // Flutter means audio_service. Leaving this on takes that choice away.
 -    mediaPlayer.CommandManager().IsEnabled(false);
@@ -91,7 +99,7 @@
 +    if (auto manager = mediaPlayer.CommandManager()) manager.IsEnabled(false);
 
      // Set up channels
-@@ -242,5 +258,11 @@
+@@ -242,5 +261,11 @@
      player_channel_->SetMethodCallHandler(
        [player = this](const auto& call, auto result) {
 -      player->HandleMethodCall(call, std::move(result));
@@ -104,7 +112,7 @@
 +      }
      });
 
-@@ -248,80 +270,46 @@
+@@ -248,80 +273,46 @@
      data_sink_ = std::make_unique<JustAudioEventSink>(messenger, "com.ryanheise.just_audio.data." + idx);
 
 -    /// Set up event callbacks
@@ -225,21 +233,46 @@
 +      {EncodableValue("errorMessage"), EncodableValue("Media playback failed")}
      });
    }
-@@ -346,5 +334,5 @@
+@@ -346,5 +337,5 @@
    void HandleMethodCall(
      const flutter::MethodCall<flutter::EncodableValue>& method_call,
 -    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result
 +    Result& result
    ) {
      const auto* args = std::get_if<flutter::EncodableMap>(method_call.arguments());
-@@ -359,4 +347,6 @@
+@@ -352,5 +343,24 @@
+     JAW_TRACE("[just_audio_windows] Called " << method_call.method_name());
+
++    if (method_call.method_name() == "pipoSetEnd") {
++      if (!args || disposed_) return result->Success(EncodableValue(false));
++      const auto* cut = ValueOrNull(*args, "cutUs");
++      if (!cut) {
++        transition_.reset();
++        return result->Success(EncodableValue(true));
++      }
++      const auto* source = std::get_if<std::string>(ValueOrNull(*args, "source"));
++      const auto* bridge = std::get_if<std::string>(ValueOrNull(*args, "bridge"));
++      const auto* tail = std::get_if<std::string>(ValueOrNull(*args, "tail"));
++      if (!source || !bridge || !tail || cut->IsNull()) {
++        return result->Success(EncodableValue(false));
++      }
++      auto next = std::make_shared<PipoTransition>(mediaPlayer, mediaPlaybackList, dispatcher_);
++      const bool armed = next->Arm(*source, *bridge, *tail, cut->LongValue());
++      if (armed) transition_ = std::move(next);
++      return result->Success(EncodableValue(armed));
++    }
+     if (method_call.method_name().compare("load") == 0) {
++      transition_.reset();
+       const auto* audioSourceData = std::get_if<flutter::EncodableMap>(ValueOrNull(*args, "audioSource"));
+       const auto* initialPosition = std::get_if<int>(ValueOrNull(*args, "initialPosition"));
+@@ -359,4 +369,6 @@
        // Before loadSource, not after: clearing the playback list inside it
        // already broadcasts a state event.
 +      if (loading_) loading_->Error("abort", "Source replaced");
 +      loading_.reset();
        source_set_ = true;
 
-@@ -387,5 +377,6 @@
+@@ -387,5 +399,6 @@
        }
 
 -      result->Success(flutter::EncodableMap());
@@ -247,7 +280,7 @@
 +      broadcastState();
      } else if (method_call.method_name().compare("play") == 0) {
        if (!disposed_) {
-@@ -415,5 +406,6 @@
+@@ -415,5 +428,6 @@
        float speedFloat = (float)*speed;
        if (!disposed_) {
 -        mediaPlayer.PlaybackRate(speedFloat);
@@ -255,7 +288,28 @@
 +        if (source_set_ || speedFloat != 1.0f) mediaPlayer.PlaybackRate(speedFloat);
        }
        result->Success(flutter::EncodableMap());
-@@ -700,14 +692,13 @@
+@@ -499,6 +513,6 @@
+       for (auto& child : *children) {
+         const auto* childMap = std::get_if<flutter::EncodableMap>(&child);
+-        auto mediaSource = createMediaPlaybackItem(*childMap);
+-        auto item = Playback::MediaPlaybackItem(mediaSource);
++        auto item = createMediaPlaybackItem(*childMap);
++        PipoTransition::Tag(item, std::get_if<std::string>(ValueOrNull(*childMap, "id")));
+
+         items.InsertAt(currentIndex, item);
+@@ -579,4 +593,5 @@
+         const auto* childMap = std::get_if<flutter::EncodableMap>(&child);
+         auto item = createMediaPlaybackItem(*childMap);
++        PipoTransition::Tag(item, std::get_if<std::string>(ValueOrNull(*childMap, "id")));
+         items.Append(item);
+       }
+@@ -693,4 +708,5 @@
+     if (mediaPlaybackList.Items().Size() > 0) {
+       int64_t currentIndex = mediaPlaybackList.CurrentItemIndex();
++      if (currentIndex > 0 && currentIndex != 4294967295) transition_.reset();
+       if (currentIndex != 4294967295) { // UINT32_MAX - 1
+         eventData[flutter::EncodableValue("currentIndex")] = flutter::EncodableValue(currentIndex); //int
+@@ -700,14 +716,13 @@
      }
 
 -    // Only the channel write is deferred. The payload above is deliberately
@@ -276,3 +330,24 @@
 +      }
      });
    }
+--- a/smtc_session.cpp
++++ b/smtc_session.cpp
+@@ -95,7 +95,11 @@
+     // Required for manual SMTC control: otherwise MediaPlayer's own
+     // integration also drives the controls (for a player that never plays).
+-    player_.CommandManager().IsEnabled(false);
++    const auto manager = player_.CommandManager();
++    if (!manager) throw winrt::hresult_error(E_NOINTERFACE);
++    manager.IsEnabled(false);
+     smtc_ = player_.SystemMediaTransportControls();
++    if (!smtc_) throw winrt::hresult_error(E_NOINTERFACE);
+     updater_ = smtc_.DisplayUpdater();
++    if (!updater_) throw winrt::hresult_error(E_NOINTERFACE);
+     if (!app_id_.empty()) updater_.AppMediaId(app_id_);
+     // Stay hidden until there is something to show (avoids a blank overlay).
+@@ -203,4 +207,5 @@
+     updater_.Type(wm::MediaPlaybackType::Music);
+     auto music = updater_.MusicProperties();
++    if (!music) throw winrt::hresult_error(E_NOINTERFACE);
+     music.Title(metadata.title);
+     music.Artist(metadata.artist);

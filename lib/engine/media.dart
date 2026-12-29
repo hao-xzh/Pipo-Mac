@@ -4,13 +4,13 @@ class _SessionPlayer extends AudioPlayer {
   _SessionPlayer()
     : super(useLazyPreparation: false, handleInterruptions: false);
 
-  // On Darwin, AVQueuePlayer can announce the next index with the previous
+  // A desktop player can announce the next index with the previous
   // item's time anchor. Keep that old position out of the new song's clock,
   // resume point and error recovery. A real seek always takes precedence.
   Stopwatch? _handoff;
 
   void beginHandoff() {
-    if (Platform.isMacOS) _handoff = Stopwatch();
+    if (isDesktop) _handoff = Stopwatch();
   }
 
   void resetHandoff() => _handoff = null;
@@ -40,7 +40,7 @@ class _SessionPlayer extends AudioPlayer {
     // that case just_audio clamps its clock to zero, even after a seek. Use
     // the same native event anchor and speed, bounded by the catalogue length.
     final event = playbackEvent;
-    if (!Platform.isMacOS ||
+    if (!isDesktop ||
         !playing ||
         event.processingState != ProcessingState.ready ||
         event.duration != Duration.zero) {
@@ -62,9 +62,10 @@ class _SessionPlayer extends AudioPlayer {
 }
 
 class _QueueEntry {
-  const _QueueEntry(this.token, this.track);
+  _QueueEntry(this.token, this.track, {this.automatic = false});
   final int token;
   final Track track;
+  bool automatic;
 }
 
 bool _isAppleTrack(Track track) => AppleMusic.isProvider(track.provider);
@@ -136,17 +137,32 @@ int _rustTrackId(Track track, String account) {
   return id;
 }
 
-// Darwin probes the extensionless cache URL with bytes=0-1. Some origins
+// Desktop players can probe the extensionless cache URL with bytes=0-1. Some origins
 // omit Accept-Ranges, so just_audio hands the proxy a whole 200 response.
 // Serve the exact local range while the original writer caches the file.
 // ignore: experimental_member_use
-class _MacCachingSource extends LockCachingAudioSource {
-  _MacCachingSource(super.uri, {required File cacheFile, required super.tag})
-    : _flac = path.extension(cacheFile.path) == '.flac',
-      super(cacheFile: cacheFile);
+class _DesktopCachingSource extends LockCachingAudioSource {
+  _DesktopCachingSource(
+    super.uri, {
+    required File cacheFile,
+    required super.tag,
+  }) : _flac = path.extension(cacheFile.path) == '.flac',
+       super(cacheFile: cacheFile);
 
   final bool _flac;
   bool _reported = false, _servedRange = false;
+  bool _requested = false;
+
+  void warm() {
+    if (_requested) return;
+    unawaited(
+      request(0, 2)
+          .then((response) => response.stream.take(1).drain<void>())
+          .catchError((Object _) {
+            _requested = false;
+          }),
+    );
+  }
 
   static Stream<List<int>> _slice(
     Stream<List<int>> source,
@@ -173,6 +189,7 @@ class _MacCachingSource extends LockCachingAudioSource {
   @override
   // ignore: experimental_member_use
   Future<StreamAudioResponse> request([int? start, int? end]) async {
+    _requested = true;
     final response = await super.request(start, end);
     final mime = response.contentType.split(';').first.trim().toLowerCase();
     final correctType =
@@ -239,6 +256,7 @@ class _Segment {
     this.fallbackTail = false,
     this.bridge,
     this.take,
+    int? preciseStartUs,
   }) {
     final uri = bridge == null ? input.uri! : Uri.file(bridge!.file.path);
     if (bridge != null) {
@@ -246,7 +264,9 @@ class _Segment {
     } else if (start != 0 || end != null) {
       audio = ClippingAudioSource(
         child: AudioSource.uri(uri),
-        start: start == 0 ? null : Duration(milliseconds: start),
+        start: start == 0
+            ? null
+            : Duration(microseconds: preciseStartUs ?? start * 1000),
         end: end == null ? null : Duration(milliseconds: end!),
         tag: this,
       );
@@ -265,23 +285,25 @@ class _Segment {
   final _RenderedBridge? bridge;
   final _MixtapeTake? take;
   late final IndexedAudioSource audio;
+  ({String player, String source})? windowsSource;
+  int? windowsCut;
 
   // Re-selecting the preloaded song can leave the first source writing its
   // .part file. Never let a second source truncate or rename that same file.
   static final _writers = <String, WeakReference<IndexedAudioSource>>{};
 
   IndexedAudioSource _cacheSource(Uri uri, File file) {
-    if (Platform.isMacOS) {
+    if (isDesktop) {
       _writers.removeWhere((_, source) => source.target == null);
       if (_writers[file.path]?.target != null) {
         return AudioSource.uri(uri, tag: this);
       }
     }
-    final source = Platform.isMacOS
-        ? _MacCachingSource(uri, cacheFile: file, tag: this)
+    final source = isDesktop
+        ? _DesktopCachingSource(uri, cacheFile: file, tag: this)
         // ignore: experimental_member_use
         : LockCachingAudioSource(uri, cacheFile: file, tag: this);
-    if (Platform.isMacOS) _writers[file.path] = WeakReference(source);
+    if (isDesktop) _writers[file.path] = WeakReference(source);
     return source;
   }
 
@@ -319,12 +341,19 @@ class _RenderedBridge {
     this.points, {
     this.disposable = true,
     this.takeId,
+    this.cutUs,
+    this.resumeUs,
   });
   final File file;
   final int cut, incomingStart, incomingEnd;
   final List<(double, double)> points;
   final bool disposable;
   final String? takeId;
+  final int? cutUs, resumeUs;
+
+  Future<void> discard() async {
+    if (disposable) await file.delete().catchError((Object _) => file);
+  }
 
   int sourcePosition(int position) => _interpolate(position, inverse: false);
   int itemPosition(int position) => _interpolate(position, inverse: true);
@@ -383,11 +412,20 @@ extension _EngineMedia on PlaybackEngine {
   bool _publishedTrack(_QueueEntry entry) =>
       _mixing && entry.track.extra[_mixtapeModeKey] == _confirmedMixtape;
 
-  bool _preserveAlbum(Track a, Track b) =>
-      !_mixing &&
-      a.album.isNotEmpty &&
-      a.artist == b.artist &&
-      a.album == b.album;
+  bool _preserveAlbum(Track a, Track b) {
+    if (_mixing || a.album.isEmpty) return false;
+    if (!isDesktop) return a.artist == b.artist && a.album == b.album;
+    if (a.album.trim().isEmpty ||
+        a.album.toLowerCase() != b.album.toLowerCase()) {
+      return false;
+    }
+    Iterable<String> artists(String value) => value
+        .toLowerCase()
+        .split(RegExp(r'[/&,、]'))
+        .map((name) => name.trim())
+        .where((name) => name.isNotEmpty);
+    return artists(a.artist).any(artists(b.artist).toSet().contains);
+  }
 
   Future<List<_Segment>> _parts(
     _QueueEntry entry,
@@ -411,6 +449,9 @@ extension _EngineMedia on PlaybackEngine {
       }
       return [_Segment(entry, input)];
     }
+    // In normal Windows playback the original stays whole until a rendered
+    // transition has actually been queued, even on a cold network start.
+    if (Platform.isWindows && !_mixing) return [_Segment(entry, input)];
     final following = _adjacentAfter(entry);
     if (following != null && _preserveAlbum(entry.track, following.track)) {
       return [_Segment(entry, input)];
@@ -481,6 +522,7 @@ extension _EngineMedia on PlaybackEngine {
         next,
         incoming,
         start: bridge.incomingEnd,
+        preciseStartUs: bridge.resumeUs,
         end: tail.end,
         take: tail.take,
       ),
@@ -512,6 +554,9 @@ extension _EngineMedia on PlaybackEngine {
   }
 
   void _requestStage() {
+    // The original tail is already queued. Leave both items alone during
+    // the short bridge, and prepare C once B's original audio becomes current.
+    if (_activeSegment?.bridge?.resumeUs != null) return;
     if (!_ready ||
         _disposed ||
         externalPlayback ||
@@ -587,6 +632,15 @@ extension _EngineMedia on PlaybackEngine {
         });
       }
       _trimCache();
+      if (Platform.isWindows && !_mixing) {
+        final queued = _segments
+            .where((part) => part.entry == next)
+            .firstOrNull;
+        if (live() && _activeSegment == active && queued != null) {
+          _scheduleWindowsTransition(active, queued);
+        }
+        return;
+      }
       if (!live() ||
           _publishedTrack(active.entry) ||
           incoming.localPath == null ||
@@ -662,6 +716,10 @@ extension _EngineMedia on PlaybackEngine {
                       : part.bridge!.takeId != authored?.id)),
         );
     if (!stale) return;
+    if (active.windowsCut != null) {
+      if (!await _WindowsSession.setEnd(active)) return;
+      active.windowsCut = null;
+    }
     final fallbackStart = active.end;
     if (active.bridge == null &&
         fallbackStart != null &&
@@ -706,7 +764,7 @@ extension _EngineMedia on PlaybackEngine {
     _segments.removeRange(start, end);
     for (final part in removed) {
       if (part.bridge case final bridge? when bridge.disposable) {
-        await bridge.file.delete().catchError((Object _) => bridge.file);
+        await bridge.discard();
       }
     }
   }
@@ -714,25 +772,33 @@ extension _EngineMedia on PlaybackEngine {
   Future<_RenderedBridge?> _renderBridge(
     _Segment outgoing,
     _MediaInput incoming,
-    String request,
-  ) async {
-    final cut = outgoing.end!;
+    String request, {
+    _NormalPlan? normal,
+    _MediaInput? localOutgoing,
+  }) async {
+    final cut = normal?.cut ?? outgoing.end!;
     final file = File(path.join(_cache.splice.path, '$request.wav'));
     var usable = false;
     try {
-      final features = await Future.wait([
-        _audioFeatures(outgoing.input, '$request-a'),
-        _audioFeatures(incoming, '$request-b'),
-      ]);
-      final a = features.first;
-      final b = features.last;
+      final features = normal != null
+          ? null
+          : await Future.wait([
+              _audioFeatures(outgoing.input, '$request-a'),
+              _audioFeatures(incoming, '$request-b'),
+            ]);
+      final a = features?.first;
+      final b = features?.last;
       if (_renderRequest != request) return null;
-      final end = outgoing.entry.track.durationMs;
+      final end = normal == null
+          ? outgoing.entry.track.durationMs
+          : cut + normal.overlap;
       final density = a?['outroVocalDensity'];
       final outgoingVocalEnd =
+          normal?.vocalUntil ??
           _secondsMs(a?['outroStartS']) ??
           (density is num && density > .5 ? end : null);
-      final incomingVocalStart = _secondsMs(b?['vocalEntryS']);
+      final incomingVocalStart =
+          normal?.vocalFrom ?? _secondsMs(b?['vocalEntryS']);
       final aBpm = a?['bpm'];
       final bBpm = b?['bpm'];
       double? ratio;
@@ -745,10 +811,11 @@ extension _EngineMedia on PlaybackEngine {
       final result = await Bridge.call('audio_render_splice', {
         'requestId': request,
         'maxWorkMs': 65000,
-        'outgoing': outgoing.input.deck(cut, gapless: false),
-        'incoming': incoming.deck(0, gapless: true),
+        'outgoing': (localOutgoing ?? outgoing.input).deck(cut, gapless: false),
+        'incoming': incoming.deck(normal?.cue ?? 0, gapless: true),
         'durationMs': end - cut,
         'bridgeOnly': true,
+        if (normal != null) 'floatOutput': true,
         'outputPath': file.path,
         'style': ratio == null ? _plain : _withTempo(),
         'tempoRatio': ?ratio,
@@ -760,7 +827,8 @@ extension _EngineMedia on PlaybackEngine {
       final resume = _integer(result['incomingEndSourceMs']);
       final actualCut = _integer(result['outgoingCutMs']);
       if (resume <= 0 ||
-          (actualCut - cut).abs() > 45 ||
+          (normal == null && (actualCut - cut).abs() > 45) ||
+          (normal != null && (actualCut < cut || actualCut >= durationMs)) ||
           (incoming.track.durationMs > 0 &&
               resume >= incoming.track.durationMs - 1000) ||
           !await file.exists()) {
@@ -775,6 +843,14 @@ extension _EngineMedia on PlaybackEngine {
           }
         }
       }
+      // Rust's map ends at the end of the overlap. Include the following
+      // two seconds of dry audio so the lyric clock and inverse seek advance.
+      if (normal != null) {
+        final total = (result['totalMs'] as num).toDouble();
+        final sourceEnd = (result['incomingEndSourceMs'] as num).toDouble();
+        if (total <= 0 || sourceEnd <= normal.cue) return null;
+        points.add((total, sourceEnd));
+      }
       usable = true;
       return _RenderedBridge(
         file,
@@ -782,6 +858,12 @@ extension _EngineMedia on PlaybackEngine {
         _integer(result['incomingStartSourceMs']),
         resume,
         points,
+        cutUs: normal == null
+            ? null
+            : ((result['outgoingCutMs'] as num) * 1000).round(),
+        resumeUs: normal == null
+            ? null
+            : ((result['incomingEndSourceMs'] as num) * 1000).round(),
       );
     } finally {
       if (_renderRequest == request) _renderRequest = null;
@@ -821,10 +903,21 @@ extension _EngineMedia on PlaybackEngine {
   }
 
   void _cancelRender() {
+    final ready = _windowsTransition?.ready;
+    _windowsTransition = null;
+    if (ready != null) unawaited(ready.discard());
     final request = _renderRequest;
     if (request == null) return;
     _renderRequest = null;
-    for (final id in [request, '$request-a', '$request-b']) {
+    for (final id in [
+      request,
+      '$request-a',
+      '$request-b',
+      if (request.startsWith('pipo-normal-')) ...[
+        '$request-a-structure',
+        '$request-b-structure',
+      ],
+    ]) {
       unawaited(
         Bridge.call('audio_cancel_features', {
           'requestId': id,

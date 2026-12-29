@@ -132,8 +132,6 @@ class _Assistant extends ChangeNotifier {
   static const _lifecycle = MethodChannel('pipo/assistant_lifecycle');
   int _sequence = 0;
   _ToolTurn? _taskTools;
-  int _memoryRevision = 0;
-  String? _memorySnapshot;
   bool hydrated = false;
   bool pending = false;
   bool starting = false;
@@ -353,7 +351,9 @@ class _Assistant extends ChangeNotifier {
               '$_systemPrompt\n人格：$persona\n'
               '当前日期：${DateTime.now().toIso8601String()}\n'
               '用户资料：${_limited(_userFacts, 2000)}\n'
-              '近期长期偏好：${_limited(jsonEncode(memory.values.take(28).toList()), 4000)}',
+              '${isDesktop ? "新排主队列默认按本轮要求自动续歌。点名和首批数量不代表听完就停。明确限定总数、收尾或播完停时禁用续歌，单曲循环按用户要求设置。插播、追加与队内切歌保留当前模式。\n" : ""}'
+              '长期音乐偏好：${_limited(jsonEncode(isDesktop ? app.recommendationContext : memory.values.take(28).toList()), 4000)}\n'
+              '以当前明确点播为准。保留听感偏好的条件和例外，歌单画像、听歌行为只作参考。需要更多偏好时先调用 taste_memory 查询。',
         },
         for (final row in recent)
           if (row.text.isNotEmpty)
@@ -637,11 +637,6 @@ class _Assistant extends ChangeNotifier {
   Map<String, Json> get memory {
     final persisted = app.settings[_memoryKey];
     final rows = persisted is List ? persisted.map(_json).toList() : <Json>[];
-    final snapshot = jsonEncode(rows);
-    if (snapshot != _memorySnapshot) {
-      _memorySnapshot = snapshot;
-      _memoryRevision++;
-    }
     return {
       for (final row in rows)
         if (_string(row['key']).isNotEmpty) _string(row['key']): row,
@@ -762,73 +757,97 @@ class _Assistant extends ChangeNotifier {
   Future<Json> taste(Json args, String userText) async {
     await ready;
     final memory = this.memory;
+    final revision = app.tasteRevision;
     final action = _string(args['operation']);
+    final dimension = _string(args['dimension']).toLowerCase();
     if (action == 'search') {
       final query = _string(args['query']).toLowerCase();
-      final items = memory.values.where(
-        (row) =>
-            query.isEmpty ||
-            row.values.any(
-              (value) => value.toString().toLowerCase().contains(query),
-            ),
-      );
+      final items = memory.values.where((row) {
+        final kind = _string(row['dimension']);
+        if (dimension.isNotEmpty && kind != dimension) return false;
+        if (query.isEmpty ||
+            row.values.any((v) => v.toString().toLowerCase().contains(query))) {
+          return true;
+        }
+        final needle = musicTasteValue(kind, query);
+        return needle.isNotEmpty &&
+            musicTasteValue(kind, _string(row['value'])).contains(needle);
+      });
       final page = _page(items, args, max: 24);
       return {
         'ok': true,
-        'revision': _memoryRevision,
+        'revision': revision,
         'memories': page.rows,
         'next_offset': page.next,
       };
     }
-    if (args['expected_revision'] != _memoryRevision) {
+    if (args['expected_revision'] != revision) {
       return _failed('偏好已更新，请重新查询。');
     }
     final evidence = _string(args['evidence']);
-    if (evidence.isEmpty || !userText.contains(evidence)) {
+    if (evidence.isEmpty ||
+        evidence.length > 240 ||
+        !userText.contains(evidence)) {
       return _failed('需要引用本轮用户原话。');
     }
+    final value = _string(args['value']);
+    String keyFor(String kind, String data) =>
+        isDesktop ? musicTasteKey(kind, data) : '$kind:${data.toLowerCase()}';
+    var key = keyFor(dimension, value);
+    Json? fact;
     switch (action) {
       case 'remember':
-        final dimension = _string(args['dimension']);
-        final value = _string(args['value']);
         if (!_memoryDimensions.contains(dimension) ||
             value.isEmpty ||
+            key.endsWith(':') ||
             value.length > (dimension == 'listening_style' ? 240 : 80) ||
             args['liked'] is! bool ||
             args['scope'] != 'long_term') {
           return _failed('需要有效的长期偏好。');
         }
-        final key = '$dimension:${value.toLowerCase()}';
-        memory[key] = {
+        fact = {
           'key': key,
           'dimension': dimension,
           'value': value,
           'liked': args['liked'],
           'evidence': evidence,
           'fromSettings': false,
+          'source': 'conversation',
           'updatedAt': DateTime.now().millisecondsSinceEpoch,
         };
       case 'forget':
-        if (memory.remove(_string(args['key'])) == null) {
-          return _failed('没有找到该偏好。');
+        final rawKey = _string(args['key']);
+        if (rawKey.isNotEmpty) {
+          final split = rawKey.indexOf(':');
+          if (split <= 0) return _failed('偏好标识无效。');
+          key = keyFor(rawKey.substring(0, split), rawKey.substring(split + 1));
         }
+        if (!memory.containsKey(key)) return _failed('没有找到该偏好。');
       default:
         return _failed('未知偏好操作。');
     }
-    try {
-      await app.setPref(_memoryKey, memory.values.toList());
-    } on Exception {
-      return _failed('偏好未保存。');
+    final existing = memory[key];
+    if (existing?['fromSettings'] == true) {
+      if (fact != null && existing!['liked'] == fact['liked']) {
+        return {
+          'ok': true,
+          'revision': revision,
+          'status': 'unchanged',
+          'memory': existing,
+        };
+      }
+      return _failed('这条偏好来自设置中的「关于你」，请在原文中修改或删除。');
     }
-    // Read the posted preference list again to include edits made in settings.
-    final stored = this.memory;
-    final changedKey = _string(args['key']);
-    if (action == 'forget' && stored.containsKey(changedKey)) {
-      return _failed('偏好未删除。');
+    try {
+      await app.updateTasteMemory(key, expectedRevision: revision, fact: fact);
+    } on StateError catch (error) {
+      return _failed(error.message);
+    } catch (_) {
+      return _failed('偏好未保存。');
     }
     return {
       'ok': true,
-      'revision': _memoryRevision,
+      'revision': app.tasteRevision,
       'message': action == 'forget' ? '已删除偏好' : '已更新偏好',
     };
   }

@@ -11,6 +11,10 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_platform_interface/just_audio_platform_interface.dart'
+    as ja;
+import 'package:just_audio_platform_interface/method_channel_just_audio.dart'
+    as ja;
 import 'package:onnxruntime/onnxruntime.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
@@ -20,11 +24,18 @@ import 'package:xml/xml.dart';
 import 'apple_music.dart';
 import 'bridge.dart';
 import 'core.dart';
+import 'music_taste.dart';
+import 'music_selection.dart';
+import 'music_taste_rules.dart';
 
+part 'engine/lyric_alignment.dart';
 part 'engine/media.dart';
+part 'engine/windows_seamless.dart';
+part 'engine/normal_transition.dart';
 part 'engine/mixtape.dart';
 part 'engine/mixtape_layers.dart';
 part 'engine/recommendations.dart';
+part 'engine/continuation.dart';
 part 'engine/studio.dart';
 part 'engine/stems.dart';
 part 'engine/studio_edits.dart';
@@ -32,8 +43,34 @@ part 'engine/studio_metering.dart';
 part 'engine/studio_spectral.dart';
 
 abstract class PlaybackEngine extends Pipo {
+  MusicTaste get musicTaste;
+
+  @override
+  Json get recommendationContext => _recommendations.context();
+
+  @override
+  List<Track> rankEligibleTracks(List<Track> tracks) =>
+      _recommendations.rank(tracks, eligible: true);
+
+  @override
+  bool allowsRecommendation(
+    Track track, {
+    Iterable<String> requestedArtists = const [],
+    bool specificallyRequested = false,
+  }) =>
+      !isDesktop ||
+      specificallyRequested ||
+      (_recommendations.accepts(track) &&
+          musicTaste.allows(
+            track,
+            requestedArtists: requestedArtists,
+            credits: _Recommendations._artists(track),
+          ));
+
   final _player = _SessionPlayer();
   final _sessionClock = ValueNotifier<int>(0);
+  final _lyricRecordings = Expando<_LocalLyricRecording>();
+  int _lyricClockRevision = 0;
   final _entries = <_QueueEntry>[];
   final _entryPositions = <_QueueEntry, int>{};
   final _writtenQueueRevisions = <String, int>{};
@@ -70,7 +107,12 @@ abstract class PlaybackEngine extends Pipo {
   bool? _concurrent;
   bool? _seamless;
   String? _mode;
+  _QueuePlan? _plan;
+  @override
+  String get playbackMode =>
+      externalPlayback ? super.playbackMode : _plan?.mode ?? super.playbackMode;
   String? _renderRequest;
+  _WindowsTransition? _windowsTransition;
   int _generation = 0;
   int _timelineRevision = 0;
   int? _committedRevision;
@@ -86,6 +128,8 @@ abstract class PlaybackEngine extends Pipo {
   Future<void> _platformTail = Future<void>.value();
   Future<void> _saveTail = Future<void>.value();
   Future<void>? _continuation;
+  DateTime? _radioRetryAfter;
+  Timer? _tasteRefill;
   Future<void>? _stageTask;
   bool _stageAgain = false;
   List<_Segment> _segments = [];
@@ -93,6 +137,7 @@ abstract class PlaybackEngine extends Pipo {
   static const _appleMusic = MethodChannel('pipo/apple_music');
 
   void didStart(Track track);
+  void recordRecommendation(String event);
 
   String? uncachedPlaybackIssue(Track track) => null;
 
@@ -110,6 +155,11 @@ abstract class PlaybackEngine extends Pipo {
       _activeSegment?.bridge == null &&
       _activeSegment?.input.dolby == true;
 
+  void publishExternalPlayback() {
+    _media?.publishQueue();
+    _media?.publish();
+  }
+
   @override
   List<Track> get queue => _localQueue;
   List<Track> get _localQueue =>
@@ -126,7 +176,7 @@ abstract class PlaybackEngine extends Pipo {
       (_apple != null
           ? _applePlaying
           : _player.playing &&
-                (!Platform.isMacOS ||
+                (!isDesktop ||
                     _player.processingState != ProcessingState.idle));
   @override
   bool get loading =>
@@ -142,8 +192,58 @@ abstract class PlaybackEngine extends Pipo {
   @override
   int get durationMs => _duration;
 
+  @override
+  int get lyricClockRevision => _lyricClockRevision;
+
+  @override
+  LyricRecording? get lyricRecording {
+    final segment = _activeSegment;
+    if (!isDesktop ||
+        externalPlayback ||
+        _disposed ||
+        _initializingSource ||
+        _apple != null ||
+        segment == null ||
+        segment.entry != _playingEntry ||
+        segment.input.isApple) {
+      return null;
+    }
+    // The rendered handoff and the following clip refer to one recording.
+    // They must not re-start calibration or reset a measured offset.
+    return _lyricRecordings[segment.input] ??= _LocalLyricRecording(
+      segment,
+      _cache,
+      _playbackAccount,
+    );
+  }
+
+  @override
+  int? get localLyricPositionMs {
+    final segment = _activeSegment;
+    if (externalPlayback ||
+        _disposed ||
+        _initializingSource ||
+        _apple != null ||
+        _finished ||
+        segment == null ||
+        segment.entry != _playingEntry ||
+        !_intentToPlay ||
+        !_player.playing ||
+        _player.processingState != ProcessingState.ready ||
+        !identical(_player.sequenceState.currentSource?.tag, segment)) {
+      return null;
+    }
+    // just_audio derives this synchronously from the most recent player
+    // event. Use the same clip/transition mapping as the progress bar.
+    return segment.sourcePosition(_player.position.inMilliseconds);
+  }
+
   Future<void> initEngine() async {
     if (_ready) return;
+    if (Platform.isWindows &&
+        ja.JustAudioPlatform.instance is! _WindowsAudioPlatform) {
+      ja.JustAudioPlatform.instance = _WindowsAudioPlatform();
+    }
     _preferences = await SharedPreferences.getInstance();
     _cache = _PlaybackCache(await getTemporaryDirectory());
     await _cache.open();
@@ -212,7 +312,18 @@ abstract class PlaybackEngine extends Pipo {
         for (final (index, track) in restored.indexed)
           if (AppleMusic.supportsProvider(track.provider)) index,
       ];
-      _entries.addAll(indices.map((index) => _newEntry(restored[index])));
+      final automatic = snapshot['automatic'];
+      final autoIndices = isDesktop && automatic is List
+          ? automatic.whereType<int>().toSet()
+          : const <int>{};
+      _entries.addAll(
+        indices.map(
+          (index) => _newEntry(
+            restored[index],
+            automatic: autoIndices.contains(index),
+          ),
+        ),
+      );
       _queueDataChanged(revision: modern ? revision : null);
       if (modern) {
         _writtenQueueRevisions[key] = revision;
@@ -227,6 +338,10 @@ abstract class PlaybackEngine extends Pipo {
         final at = following < 0 ? indices.length - 1 : following;
         _mixing = saved['mix'] == true;
         _playingEntry = _entries[at];
+        if (isDesktop && !_mixing && modern) {
+          _setQueuePlan(_QueuePlan.restore(snapshot['plan']));
+          _filterUpcoming();
+        }
         _duration = _playingEntry?.track.durationMs ?? 0;
         _setPosition(
           indices[at] == savedIndex ? _integer(saved['positionMs']) : 0,
@@ -248,6 +363,7 @@ abstract class PlaybackEngine extends Pipo {
     _advanceToken = null;
     _playingEntry = null;
     _entries.clear();
+    _setQueuePlan(null);
     _queueDataChanged();
     _mixing = false;
     _finished = false;
@@ -289,8 +405,10 @@ abstract class PlaybackEngine extends Pipo {
       );
     }
     final seamless = pref('smartSeamlessPlayback', true);
-    final mode = pref('playbackMode', 'PlaylistLoop');
+    final mode = _plan?.mode ?? super.playbackMode;
     if (_mode != mode || _seamless != seamless) {
+      final modeChanged = _mode != mode;
+      if (modeChanged) _continuation = null;
       final shuffle = _mode != null && mode == 'ShufflePlay' && _mode != mode;
       _seamless = seamless;
       _mode = mode;
@@ -301,6 +419,9 @@ abstract class PlaybackEngine extends Pipo {
         _media?.publishQueue();
       }
       _invalidateStage();
+      if (modeChanged && mode == 'AiRadio' && _started && _intentToPlay) {
+        unawaited(_extendRadio());
+      }
     }
     final cacheMb = pref('cacheMaxMb', 0);
     if (_cache.maxMb != cacheMb) {
@@ -322,9 +443,11 @@ abstract class PlaybackEngine extends Pipo {
     }
   }
 
-  _QueueEntry _newEntry(Track track) => _QueueEntry(++_nextToken, track);
+  _QueueEntry _newEntry(Track track, {bool automatic = false}) =>
+      _QueueEntry(++_nextToken, track, automatic: automatic);
 
   void _queueDataChanged({int? revision}) {
+    _continuation = null;
     _queueSnapshot = null;
     _restoredQueueIndices = null;
     _queueRevision =
@@ -343,18 +466,85 @@ abstract class PlaybackEngine extends Pipo {
       _replaceQueue(tracks, start: start, mix: false);
 
   @override
+  Future<void> playHome(List<Track> tracks) {
+    if (!isDesktop || externalPlayback) return play(tracks);
+    final plan = _QueuePlan('AiRadio', home: true);
+    return _replaceQueue(
+      tracks
+          .where((t) => t == tracks.first || plan.allows(this, t))
+          .take(_Recommendations._homeSize)
+          .toList(),
+      start: 0,
+      mix: false,
+      plan: plan,
+      requestedKeys: {if (tracks.isNotEmpty) tracks.first.key},
+    );
+  }
+
+  @override
+  Future<bool> playAssistantQueue(
+    List<Track> tracks, {
+    required String continuation,
+    required Json goal,
+    Set<String> requestedKeys = const {},
+    bool preserveCurrent = false,
+  }) async {
+    if (!isDesktop ||
+        externalPlayback ||
+        tracks.isEmpty ||
+        tracks.any((track) => !AppleMusic.supportsProvider(track.provider))) {
+      return false;
+    }
+    final mode = switch (continuation) {
+      'same_intent' => 'AiRadio',
+      'single_loop' => 'SingleLoop',
+      'disabled' => 'OrderOnce',
+      _ => null,
+    };
+    if (mode == null) return false;
+    final plan = _QueuePlan(mode, goal: goal);
+    if (preserveCurrent && _localIndex >= 0) {
+      _mixing = false;
+      _setQueuePlan(plan);
+      _entries.replaceRange(
+        _localIndex + 1,
+        _entries.length,
+        tracks.map(
+          (track) => _newEntry(
+            _withoutMixtape(track),
+            automatic: !requestedKeys.contains(track.key),
+          ),
+        ),
+      );
+      _queueChanged();
+      if (_intentToPlay) unawaited(_extendRadio());
+      return true;
+    }
+    return _replaceQueue(
+      tracks,
+      start: 0,
+      mix: false,
+      plan: plan,
+      requestedKeys: requestedKeys,
+    );
+  }
+
+  @override
   Future<void> mix(List<Track> tracks) =>
       _replaceQueue(tracks, start: 0, mix: true);
 
-  Future<void> _replaceQueue(
+  Future<bool> _replaceQueue(
     List<Track> tracks, {
     required int start,
     required bool mix,
     bool confirmed = false,
+    _QueuePlan? plan,
+    Set<String> requestedKeys = const {},
   }) async {
-    if (tracks.isEmpty) return;
+    if (tracks.isEmpty) return false;
+    final taste = tasteRevision;
     final requested = start.clamp(0, tracks.length - 1);
-    if (!AppleMusic.supportsProvider(tracks[requested].provider)) return;
+    if (!AppleMusic.supportsProvider(tracks[requested].provider)) return false;
     final selection = ++_selection;
     final song = tracks[requested];
     // A protected login can leave its catalogue available offline. Never
@@ -366,12 +556,13 @@ abstract class PlaybackEngine extends Pipo {
       if (!_valid(owner) ||
           revision != _queueRevision ||
           selection != _selection ||
+          (plan != null && taste != tasteRevision) ||
           externalPlayback) {
-        return;
+        return false;
       }
       if (hit == null && uncachedPlaybackIssue(song) != null) {
         report(message);
-        return;
+        return false;
       }
     }
     final target = AppleMusic.available
@@ -382,13 +573,17 @@ abstract class PlaybackEngine extends Pipo {
               .length;
     _recordListening();
     _mixing = mix;
+    _setQueuePlan(plan);
     _entries
       ..clear()
       ..addAll(
         tracks
             .where((track) => AppleMusic.supportsProvider(track.provider))
             .map(
-              (track) => _newEntry(confirmed ? track : _withoutMixtape(track)),
+              (track) => _newEntry(
+                confirmed ? track : _withoutMixtape(track),
+                automatic: plan != null && !requestedKeys.contains(track.key),
+              ),
             ),
       );
     final initial = _entries[target];
@@ -405,6 +600,11 @@ abstract class PlaybackEngine extends Pipo {
       queueChanged: true,
       requireTake: confirmed,
     );
+    return !_disposed &&
+        !_finished &&
+        _playingEntry == initial &&
+        identical(plan, _plan) &&
+        selection == _selection;
   }
 
   @override
@@ -441,6 +641,18 @@ abstract class PlaybackEngine extends Pipo {
   Future<void> next() => _advance(manual: true);
 
   Future<void> pauseLocal() => _setPlaying(false);
+
+  Future<void> resumeLocal() async {
+    if (_intentToPlay && !_finished) return;
+    final entry = _playingEntry;
+    if (entry == null) return;
+    if (_initializingSource ||
+        (!_finished && (_activeSegment != null || _apple != null))) {
+      await _setPlaying(true);
+    } else {
+      await _load(entry, autoplay: true, position: _finished ? 0 : positionMs);
+    }
+  }
 
   @override
   Future<void> previous() async {
@@ -524,7 +736,8 @@ abstract class PlaybackEngine extends Pipo {
       final at = _segments.indexWhere(
         (segment) => segment.entry == entry && segment.covers(target),
       );
-      if (at < 0 || _finished) {
+      final cut = _activeSegment?.windowsCut;
+      if (at < 0 || _finished || (cut != null && target >= cut - 1000)) {
         reload = true;
         return;
       }
@@ -544,8 +757,17 @@ abstract class PlaybackEngine extends Pipo {
       );
       return;
     }
+    ++_lyricClockRevision;
     _onPlayerEvent();
     _setPosition(target);
+    if (Platform.isWindows && !_mixing && _seamless == true) {
+      _windowsTransition?.nextCheck = 0;
+      if (_windowsTransition == null &&
+          _activeSegment?.windowsCut == null &&
+          durationMs - target >= 7200) {
+        _requestStage();
+      }
+    }
     _persistPlayback();
   }
 
@@ -597,6 +819,7 @@ abstract class PlaybackEngine extends Pipo {
       _entries.length - 1,
     );
     if (oldIndex == target) return;
+    _entries[oldIndex].automatic = false;
     _entries.insert(target, _entries.removeAt(oldIndex));
     _queueChanged();
   }
@@ -613,14 +836,15 @@ abstract class PlaybackEngine extends Pipo {
     }
     if (removed.isNotEmpty) _recommendations.save();
     _entries.retainWhere((e) => e == active);
+    if (_plan != null) _setQueuePlan(_QueuePlan('OrderOnce'));
     _queueChanged();
   }
 
   List<Track> rankHome(List<Track> candidates) =>
       _recommendations.rank(candidates);
 
-  void downrank(Track track) {
-    _recommendations.downrank(track);
+  void downrank(Track track, {bool dismissed = false}) {
+    _recommendations.downrank(track, dismissed: dismissed);
     _recommendations.save();
   }
 
@@ -629,17 +853,25 @@ abstract class PlaybackEngine extends Pipo {
   @override
   Future<void> recommend() async {
     final owner = _generation;
-    final tracks = await _recommendations.continuation([
-      ?current,
-      ...history.take(4),
-    ], excluded: _entries.map((entry) => entry.track.key).toSet());
-    if (!_valid(owner)) return;
+    final revision = _queueRevision;
+    final taste = tasteRevision;
+    bool currentRequest() =>
+        _valid(owner) &&
+        !externalPlayback &&
+        revision == _queueRevision &&
+        taste == tasteRevision;
+    final tracks = await _recommendations.continuation(
+      [?current, ...history.take(4)],
+      excluded: _localQueue,
+      current: currentRequest,
+    );
+    if (!currentRequest()) return;
     if (tracks.isEmpty) {
       report('暂时没有可补充的推荐歌曲。');
     } else if (_playingEntry == null) {
       await play(tracks);
     } else {
-      enqueue(tracks);
+      _appendAutomatic(tracks);
     }
   }
 
@@ -715,7 +947,7 @@ abstract class PlaybackEngine extends Pipo {
     // The service may have returned a lossless file in place of Atmos.
     // Use an existing full file only after resolving the actual variant.
     final reuse =
-        Platform.isMacOS &&
+        isDesktop &&
         cacheTarget != null &&
         media.dolby != preferDolby &&
         await _cache.complete(cacheTarget);
@@ -737,9 +969,11 @@ abstract class PlaybackEngine extends Pipo {
     bool requireTake = false,
     _MediaInput? retryFrom,
   }) async {
+    _continuation = null;
     _cancelPlaybackChecks();
     _retriedEntry = retryFrom == null ? null : entry.token;
     final owner = ++_generation;
+    ++_lyricClockRevision;
     ++_timelineRevision;
     _cancelRender();
     _playingEntry = entry;
@@ -896,6 +1130,7 @@ abstract class PlaybackEngine extends Pipo {
   }
 
   Future<void> _stopPlayback() async {
+    _setQueuePlan(null);
     _cancelPlaybackChecks();
     final owner = ++_generation;
     ++_timelineRevision;
@@ -936,7 +1171,7 @@ abstract class PlaybackEngine extends Pipo {
     _segments = [];
     for (final segment in old) {
       if (segment.bridge case final bridge? when bridge.disposable) {
-        await bridge.file.delete().catchError((Object _) => bridge.file);
+        await bridge.discard();
       }
     }
   }
@@ -952,7 +1187,7 @@ abstract class PlaybackEngine extends Pipo {
     // AVQueuePlayer can drop the current item while inserting the next.
     // just_audio keeps its play intent even when there is no source tag.
     // Do not overwrite the last valid position with the idle clock's zero.
-    if (Platform.isMacOS &&
+    if (isDesktop &&
         _player.processingState == ProcessingState.idle &&
         _activeSegment != null &&
         _intentToPlay &&
@@ -987,11 +1222,13 @@ abstract class PlaybackEngine extends Pipo {
     final was = _activeSegment;
     if (segment != was) {
       _cancelEndCheck();
+      if (_windowsTransition != null) _cancelRender();
       _activeSegment = segment;
       if (segment.entry != _playingEntry) {
         _retriedEntry = null;
         _recordListening(completed: true);
         _playingEntry = segment.entry;
+        ++_lyricClockRevision;
         _player.beginHandoff();
         _duration = segment.entry.track.durationMs;
         _entryStartPosition = segment.bridge?.incomingStart ?? 0;
@@ -1000,6 +1237,8 @@ abstract class PlaybackEngine extends Pipo {
         _started = false;
         _heardMs = 0;
         _lastObservation = null;
+      } else if (was?.bridge?.resumeUs != null) {
+        _player.beginHandoff();
       }
       publish = true;
     }
@@ -1020,7 +1259,7 @@ abstract class PlaybackEngine extends Pipo {
       // can detach the already prepared next song. Retire both clips together
       // once that song is actually current.
       final keepingTail =
-          Platform.isMacOS &&
+          isDesktop &&
           segment.fallbackTail &&
           segment.entry == was?.entry &&
           _segments.last.entry == _nextEntry();
@@ -1028,8 +1267,9 @@ abstract class PlaybackEngine extends Pipo {
     }
     if (state == ProcessingState.completed && !_finished) {
       unawaited(_advance(manual: false));
-    } else if (Platform.isMacOS) {
+    } else if (isDesktop) {
       _watchTrackEnd(segment, position);
+      if (_windowsTransition != null) _driveWindowsTransition();
     }
     if (publish) _publish();
   }
@@ -1122,7 +1362,7 @@ abstract class PlaybackEngine extends Pipo {
   }
 
   bool _mayRecover(_QueueEntry entry, _MediaInput source) =>
-      Platform.isMacOS &&
+      isDesktop &&
       !_disposed &&
       !externalPlayback &&
       !_finished &&
@@ -1135,7 +1375,7 @@ abstract class PlaybackEngine extends Pipo {
       source.account == _playbackAccount;
 
   Future<_MediaInput> _resumeSource(_MediaInput previous) async {
-    // A failed first request can have finished caching by the time Darwin
+    // A failed first request can have finished caching by the time the player
     // reports it. Reuse that exact quality, even after a Dolby fallback.
     if (previous.localPath == null) {
       final file = previous.cacheFile!;
@@ -1156,12 +1396,25 @@ abstract class PlaybackEngine extends Pipo {
   }
 
   void _recoverOrStop() {
-    if (!Platform.isMacOS) {
+    if (!isDesktop) {
       _playbackFailed();
       return;
     }
     if (_disposed || externalPlayback || !_intentToPlay || _finished) return;
     final active = _activeSegment;
+    if (active != null && active.bridge?.resumeUs != null) {
+      // A failed local bridge must not strand playback. Resume the original
+      // B recording on its own clock, without replaying the crossfade.
+      unawaited(
+        _load(
+          active.entry,
+          autoplay: true,
+          position: positionMs,
+          preserveListen: true,
+        ),
+      );
+      return;
+    }
     if (active != null &&
         active.bridge == null &&
         _mayRecover(active.entry, active.input)) {
@@ -1296,6 +1549,13 @@ abstract class PlaybackEngine extends Pipo {
     final key = _queueKey;
     final revision = _queueRevision;
     final tracks = _localQueue;
+    final plan = _plan;
+    final automatic = isDesktop && _writtenQueueRevisions[key] != revision
+        ? [
+            for (final (i, entry) in _entries.indexed)
+              if (entry.automatic) i,
+          ]
+        : const <int>[];
     final position = jsonEncode({
       'revision': revision,
       'index': restoredIndices == null ? index : restoredIndices[index],
@@ -1307,6 +1567,8 @@ abstract class PlaybackEngine extends Pipo {
           if (_writtenQueueRevisions[key] != revision) {
             final snapshot = jsonEncode({
               'revision': revision,
+              if (plan != null) 'plan': plan.toJson(),
+              if (automatic.isNotEmpty) 'automatic': automatic,
               'tracks': tracks.map((track) => track.toJson()).toList(),
             });
             if (!await _preferences.setString('$key.queue', snapshot)) return;
@@ -1319,6 +1581,7 @@ abstract class PlaybackEngine extends Pipo {
 
   @override
   void dispose() {
+    _tasteRefill?.cancel();
     _disposed = true;
     _cancelPlaybackChecks();
     _cancelRender();

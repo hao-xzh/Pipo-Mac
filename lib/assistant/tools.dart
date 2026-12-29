@@ -141,6 +141,8 @@ final _tools = <String, _Tool>{
           'For queue edits use expected_revision from state and a unique operation_id. '
           'Use insert without anchor_key to play next while preserving the queue, set jump=true only to play immediately. '
           'Use replace for a new requested queue; use play for a chosen queued or searched song. '
+          'When starting a new local desktop queue from keys, give the real intent_mode and structured music constraints, including genres, languages, moods or scenes when applicable. '
+          'The new queue defaults to same_intent. Choose disabled for explicit stopping or a fixed total, and single_loop only for explicit single-track repeat. '
           'Use next without a track key for the queued next song. The receipt records applied operations.',
       {
         'operation': _choice([
@@ -168,6 +170,7 @@ final _tools = <String, _Tool>{
         'position_ms': _integer,
         'jump': _boolean,
         'preserve_current': _boolean,
+        ..._directSelectionFields,
         'mode': _choice([
           'sequential',
           'repeat_one',
@@ -178,16 +181,18 @@ final _tools = <String, _Tool>{
       },
       ['operation'],
     ),
-    const _Tool(
+    _Tool(
       'commit_queue',
       '更新播放队列',
       'Apply a validated select_tracks draft or explicit ordered track keys, using the latest playback revision. '
-          'A draft retains its order, required tracks, and replace/insert behavior.',
+          'A draft retains its order, required tracks, and replace/insert behavior. '
+          'For direct keys on the local desktop player, provide the same intent and constraints as select_tracks.',
       {
         'draft_id': _text,
         'track_keys': _strings,
         'expected_revision': _integer,
         'operation_id': _text,
+        ..._directSelectionFields,
       },
       ['expected_revision', 'operation_id'],
     ),
@@ -291,7 +296,9 @@ final _tools = <String, _Tool>{
       '读取或更新偏好',
       'Search durable user music preferences or update explicit stable preferences. '
           'Writes require the current revision and a verbatim quote from the current user request. '
-          'Never store one-off requests or infer dislikes. Prefer just updating the specific preference rather than restoring a conflicting preference from history.',
+          'Never store one-off requests or infer dislikes. Search first for the latest revision. '
+          'Keep conditions and exceptions together in listening_style. Only the user can edit facts from Settings. '
+          'Prefer updating the specific preference rather than restoring a conflicting preference from history.',
       {
         'operation': _choice(['search', 'remember', 'forget']),
         'query': _text,
@@ -369,7 +376,7 @@ class _AssistantTools {
   int get playerRevision {
     final app = owner.app;
     final queue = jsonEncode(app.queue.map((song) => song.key).toList());
-    final mode = app.pref('playbackMode', 'PlaylistLoop');
+    final mode = app.playbackMode;
     if (_queue != queue ||
         _index != app.index ||
         _playing != app.playing ||
@@ -415,6 +422,7 @@ class _ToolTurn {
   final _AssistantTools _shared;
   final _AgentTask? _task;
   Pipo get app => _shared.owner.app;
+  bool get _localAssistantQueue => isDesktop && !app.externalPlayback;
   final found = <String, Track>{};
   String? _studioRequestId;
 
@@ -528,19 +536,23 @@ class _ToolTurn {
         case 'recent_history':
           return _trackPage(app.history, args);
         case 'select_tracks':
-          return await _selectTracks(args, valid);
+          return await _selectTracks(args, userText, valid);
         case 'playback_tool' when args['operation'] == 'state':
           return _state(args);
         case 'playback_tool':
           if (_string(args['operation_id']).isEmpty) {
             return _failed('需要唯一的播放操作编号。');
           }
-          return await _shared.mutate(args, name, () => _playback(args, cards));
+          return await _shared.mutate(
+            args,
+            name,
+            () => _playback(args, cards, userText: userText),
+          );
         case 'commit_queue':
           return await _shared.mutate(
             args,
             name,
-            () => _commitSelected(args, cards),
+            () => _commitSelected(args, cards, userText),
           );
         case 'skip_current':
           return await _shared.mutate(
@@ -724,7 +736,7 @@ class _ToolTurn {
       'position_ms': app.clock.value,
       'duration_ms': app.durationMs,
       'index': app.index,
-      'mode': app.pref('playbackMode', 'PlaylistLoop'),
+      'mode': app.playbackMode,
       'queue_count': app.queue.length,
       'queue': slice.rows.map(_trackRow).toList(),
       'next_offset': slice.next,
@@ -741,13 +753,76 @@ class _ToolTurn {
       ..inserted = inserted;
   }
 
-  Future<Json> _playback(Json args, List<Track>? cards) async {
-    final operation = _string(args['operation']);
+  Future<Json> _playback(
+    Json args,
+    List<Track>? cards, {
+    String userText = '',
+    Json? selectionPolicy,
+  }) async {
+    final local = _localAssistantQueue;
+    var operation = _string(args['operation']);
     if (args['expected_revision'] != _shared.playerRevision) {
       return _failed('播放队列或播放状态已变化，请先查询。');
     }
     final tracks = _resolve(args);
     final selected = tracks.firstOrNull;
+    if (local && operation == 'next' && selected != null) {
+      operation = 'insert';
+      args = {...args, 'jump': false}..remove('anchor_key');
+    }
+    final queued = selected == null
+        ? -1
+        : app.queue.indexWhere((track) => track.key == selected.key);
+    final newLocalQueue =
+        local &&
+        selected != null &&
+        (operation == 'replace' ||
+            operation == 'play' && (queued < 0 || tracks.length > 1));
+    String? appliedContinuation;
+    if (local &&
+        selected != null &&
+        (newLocalQueue || operation == 'insert' || operation == 'append')) {
+      final matchingDraft =
+          selectionPolicy ??
+          (newLocalQueue ? _draftPolicyForTracks(tracks) : null);
+      final hasNewGoal = _directSelectionFields.keys.any(
+        (key) =>
+            key != 'continuation_mode' &&
+            key != 'count' &&
+            args.containsKey(key),
+      );
+      final policy = selectionPolicy ?? (hasNewGoal ? null : matchingDraft);
+      final requested = <String>{};
+      final issue = _queueSelectionIssue(
+        tracks,
+        args,
+        userText,
+        policy,
+        requested,
+      );
+      if (issue != null) return issue;
+      if (newLocalQueue) {
+        final continuation = matchingDraft?['has_closer'] == true
+            ? 'disabled'
+            : _continuationMode(
+                args,
+                fallback: _continuationMode(matchingDraft ?? {}),
+              );
+        final goal = policy == null
+            ? _continuationGoal(args, _namedArtists(args, userText))
+            : _json(policy['goal']);
+        final applied = await app.playAssistantQueue(
+          tracks,
+          continuation: continuation,
+          goal: goal,
+          requestedKeys: requested,
+          preserveCurrent:
+              operation == 'replace' && args['preserve_current'] == true,
+        );
+        if (!applied) return _failed(app.error ?? '新播放队列未应用，请重新查询播放状态。');
+        appliedContinuation = continuation;
+      }
+    }
     var message = '已更新播放队列';
     switch (operation) {
       case 'insert':
@@ -776,7 +851,9 @@ class _ToolTurn {
         app.enqueue(tracks);
       case 'replace':
         if (tracks.isEmpty) return _failed('需要指定歌曲。');
-        if (args['preserve_current'] == true && app.current != null) {
+        if (newLocalQueue) {
+          message = '已应用新播放队列';
+        } else if (args['preserve_current'] == true && app.current != null) {
           for (var index = app.queue.length - 1; index > app.index; index--) {
             app.removeAt(index);
           }
@@ -787,13 +864,12 @@ class _ToolTurn {
         }
       case 'play':
         if (selected != null) {
-          final index = app.queue.indexWhere(
-            (track) => track.key == selected.key,
-          );
-          if (index >= 0) {
-            await app.jump(index);
-          } else {
-            await app.play(tracks);
+          if (!newLocalQueue) {
+            if (queued >= 0) {
+              await app.jump(queued);
+            } else {
+              await app.play(tracks);
+            }
           }
           message = '已切换到 ${selected.title}';
         } else {
@@ -864,9 +940,10 @@ class _ToolTurn {
         return _failed('未知播放操作。');
     }
     final requestsPlayback =
-        ['play', 'next', 'previous'].contains(operation) ||
-        (operation == 'insert' && args['jump'] == true) ||
-        (operation == 'replace' && args['preserve_current'] != true);
+        !newLocalQueue &&
+        (['play', 'next', 'previous'].contains(operation) ||
+            (operation == 'insert' && args['jump'] == true) ||
+            (operation == 'replace' && args['preserve_current'] != true));
     final playbackError = app.error;
     if (requestsPlayback && playbackError != null && playbackError.isNotEmpty) {
       return _failed(playbackError);
@@ -882,7 +959,13 @@ class _ToolTurn {
         );
       }
     }
-    return {'ok': true, 'status': 'applied', 'message': message, ..._state({})};
+    return {
+      'ok': true,
+      'status': 'applied',
+      'message': message,
+      'continuation_mode': ?appliedContinuation,
+      ..._state({}),
+    };
   }
 
   Json _readTask(Json args) {

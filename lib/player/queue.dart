@@ -360,7 +360,7 @@ class _PlaybackMode extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final mode = app.pref('playbackMode', 'PlaylistLoop');
+    final mode = app.playbackMode;
     final selected = _queueModes.indexWhere((option) => option.$1 == mode);
     final current = _queueModes[selected < 0 ? 1 : selected];
     void change() => unawaited(

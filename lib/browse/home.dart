@@ -344,7 +344,7 @@ class _HomePageState extends State<_HomePage> with TickerProviderStateMixin {
     try {
       await SchedulerBinding.instance.endOfFrame;
       if (!mounted || app.page != oldPage) return;
-      final playback = app.play(queue);
+      final playback = app.playHome(queue);
       // Local playback publishes the selected track before resolving its
       // stream. Don't leave the extracted CD parked outside the case while
       // waiting for the network. A room still needs its remote confirmation.

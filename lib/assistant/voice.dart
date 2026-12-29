@@ -213,6 +213,11 @@ class _LiveCall extends ChangeNotifier {
           'instructions': '${owner.persona}\n$_livePrompt',
           'input': [
             _voiceMessage('user', '当前应用背景：${_limited(owner._userFacts, 650)}'),
+            if (isDesktop)
+              _voiceMessage(
+                'user',
+                '音乐偏好参考：${jsonEncode(owner.app.recommendationContext)}',
+              ),
             for (final message in recent)
               if (message.text.isNotEmpty)
                 _voiceMessage(message.role, _limited(message.text, 400)),

@@ -15,7 +15,9 @@ import 'assistant.dart';
 import 'bridge.dart';
 import 'core.dart';
 import 'engine.dart';
+import 'entry/user_facts.dart' show entryFactsPreferenceKey;
 import 'listening.dart';
+import 'music_taste.dart';
 import 'qq.dart';
 
 class AppState extends PlaybackEngine {
@@ -56,7 +58,7 @@ class AppState extends PlaybackEngine {
   late final ListeningController listening = ListeningController(
     this,
     rank: rankHome,
-    replaceQueue: (tracks) => play(tracks),
+    replaceQueue: (tracks) => playHome(tracks),
     readPlaylist: _readForTaste,
   );
 
@@ -72,6 +74,14 @@ class AppState extends PlaybackEngine {
 
   void _updateVisibility() {
     if (!_disposed) {
+      if (_homeTastePending && _foreground && page == PageId.home) {
+        _homeTastePending = false;
+        if (accounts.isNotEmpty && home.length > 1) {
+          unawaited(
+            _refineHome(home, discovery: {..._homeDiscovery}, seen: const {}),
+          );
+        }
+      }
       listening.setPlayerVisible(
         _playerVisible && _foreground && page == PageId.player,
       );
@@ -81,6 +91,7 @@ class AppState extends PlaybackEngine {
   @override
   void onManualSkip(Track track, double completion) {
     _homeInteraction++;
+    if (assistantControlsQueue) return;
     listening.recordSkip(track, completion: completion);
   }
 
@@ -95,13 +106,28 @@ class AppState extends PlaybackEngine {
     if (text != null && !_disposed) showAssistantCaption(this, text);
   }
 
-  void _projectTaste() {
+  @override
+  late MusicTaste musicTaste;
+  @override
+  int tasteRevision = DateTime.now().microsecondsSinceEpoch;
+
+  void _projectTaste({required bool refreshExplicit}) {
+    final previous = settings['tasteProfile'];
     final profile = listeningTasteProfile(settings, accounts);
     if (profile == null) {
       settings.remove('tasteProfile');
     } else {
       settings['tasteProfile'] = profile;
     }
+    if (refreshExplicit) {
+      musicTaste = MusicTaste.read(
+        settings,
+        entryFactsPreferenceKey(this),
+        desktop: isDesktop,
+      );
+    }
+    if (isDesktop) settings['tastePreferences'] = musicTaste.ordered;
+    if (refreshExplicit || !identical(previous, profile)) tasteRevision++;
   }
 
   final _lyricCache = <String, Future<Json>>{};
@@ -265,7 +291,7 @@ class AppState extends PlaybackEngine {
     }
     _directoryComplete = false;
     listening.cancelTaste();
-    _projectTaste();
+    _projectTaste(refreshExplicit: true);
     _likes
       ..clear()
       ..addAll((_read(_key('likes'), []) as List).whereType<String>());
@@ -282,7 +308,9 @@ class AppState extends PlaybackEngine {
       _visibleSavedRow,
     );
     _homeOwner = _owner;
+    _homeTastePending = false;
     _homeDiscovery.clear();
+    _homeCandidates = const [];
     home = [for (final row in savedHome) Track.fromJson(row)];
     for (final (index, row) in savedHome.indexed) {
       if (row['homeDiscovery'] == true) _homeDiscovery.add(home[index].key);
@@ -305,10 +333,20 @@ class AppState extends PlaybackEngine {
     catalog = CatalogCache(await getTemporaryDirectory());
     accounts = Map<String, dynamic>.from(_read(_accountsKey, {}))
       ..removeWhere((provider, _) => !AppleMusic.supportsProvider(provider));
+    final migrated =
+        isDesktop &&
+        MusicTaste.migrate(settings, entryFactsPreferenceKey(this));
     _restoreCollection(rerankHome: false);
     if (accounts.isNotEmpty) stack[0] = PageId.home;
     listening.correctionCaption.addListener(_showCorrection);
     await initEngine();
+    if (migrated) {
+      // The effective view is usable even if this disk write must be retried
+      // with the next settings change.
+      await setPrefs(const {}).catchError((Object e) {
+        _record('taste.migration', e);
+      });
+    }
     _setHome(const [], notify: false);
     unawaited(
       startAssistantServices(this).catchError((Object e) {
@@ -332,8 +370,11 @@ class AppState extends PlaybackEngine {
   }
 
   @override
+  void recordRecommendation(String event) => _record(event);
+
+  @override
   Future<String> diagnosticsText() async => [
-    'Pipo 0.4.35 (64)',
+    'Pipo 0.4.36 (65)',
     Platform.operatingSystemVersion,
     '${accounts.keys.join(", ")} · ${playlists.length} playlists · ${queue.length} queued',
     ..._log,
@@ -425,13 +466,52 @@ class AppState extends PlaybackEngine {
   @override
   Future<void> setPref(String key, dynamic value) => setPrefs({key: value});
   @override
-  Future<void> setPrefs(Json patch) {
+  Future<void> setPrefs(Json patch) => _commitSettings(() => patch);
+
+  @override
+  Future<void> updateTasteMemory(
+    String key, {
+    required int expectedRevision,
+    Json? fact,
+  }) => _commitSettings(() {
+    if (expectedRevision != tasteRevision ||
+        musicTaste.settingsKey != entryFactsPreferenceKey(this)) {
+      throw StateError('偏好已更新，请重新查询');
+    }
+    if (musicTaste.facts[key]?['fromSettings'] == true) {
+      throw StateError('请在设置的「关于你」中修改这条偏好');
+    }
+    final updated = {...musicTaste.memory};
+    if (fact != null) {
+      if (fact['key'] != key) throw StateError('偏好不匹配');
+      updated[key] = fact;
+    } else if (updated.remove(key) == null) {
+      throw StateError('没有找到该偏好');
+    }
+    final field = isDesktop
+        ? MusicTaste.memoryKey(musicTaste.settingsKey)
+        : 'tastePreferences';
+    return {field: updated.values.toList()};
+  });
+
+  Future<void> _commitSettings(Json Function() prepare) {
     final change = _writes.then((_) async {
-      final previousTaste = settings['tasteProfile'];
-      final next = {...settings, ...patch}
-        ..removeWhere((k, v) => v == null || k == 'tasteProfile');
+      final patch = prepare();
+      final factsKey = entryFactsPreferenceKey(this);
+      final textChanged =
+          patch.containsKey(factsKey) && settings[factsKey] != patch[factsKey];
+      final next = {...settings, ...patch}..removeWhere((k, v) => v == null);
+      if (textChanged && isDesktop) {
+        if (patch[factsKey] == '' || patch[factsKey] == null) {
+          next.remove(factsKey);
+          next.remove('$factsKey.updatedAt');
+        } else {
+          next['$factsKey.updatedAt'] = DateTime.now().millisecondsSinceEpoch;
+        }
+      }
       _projectSearchSources(next);
-      final saved = {...next};
+      final saved = {...next}..remove('tasteProfile');
+      if (isDesktop) saved.remove('tastePreferences');
       if (!AppleMusic.available) {
         final previous = _read(_configKey, {});
         if (previous is Json) {
@@ -445,14 +525,29 @@ class AppState extends PlaybackEngine {
       if (!await storage.setString(_configKey, jsonEncode(saved))) {
         throw StateError('保存设置失败，请重试');
       }
+      final revision = tasteRevision;
+      final activeKey = entryFactsPreferenceKey(this);
+      next['tasteProfile'] = settings['tasteProfile'];
       settings = next;
-      _projectTaste();
-      if (!_disposed &&
-          (patch.containsKey('tastePreferences') ||
-              !identical(previousTaste, settings['tasteProfile']))) {
+      _projectTaste(
+        refreshExplicit:
+            musicTaste.settingsKey != activeKey ||
+            (isDesktop
+                ? (textChanged && factsKey == activeKey) ||
+                      patch.containsKey(MusicTaste.memoryKey(activeKey))
+                : patch.containsKey('tastePreferences')),
+      );
+      if (!_disposed && revision != tasteRevision) {
         _homeInteraction++;
-        _setHome(const [], notify: false);
+        _homeTastePending = isDesktop && page != PageId.home;
+        _setHome(
+          const [],
+          notify: false,
+          refine: isDesktop && page == PageId.home,
+        );
+        refreshQueueTaste();
       }
+      if (patch.containsKey('playbackMode')) applyManualPlaybackMode();
       _changed();
       if (patch.containsKey('cacheMaxMb')) await trimAudioCache();
     });
@@ -644,8 +739,10 @@ class AppState extends PlaybackEngine {
 
   int _homeRevision = 0;
   int _homeInteraction = 0;
+  bool _homeTastePending = false;
   String? _homeOwner;
   final _homeDiscovery = <String>{};
+  List<Track> _homeCandidates = const [];
 
   void _storeHome() {
     if (_homeOwner != _owner) return;
@@ -667,9 +764,15 @@ class AppState extends PlaybackEngine {
     bool notify = true,
   }) {
     if (_homeOwner != _owner) return;
+    if (isDesktop && discoveries.isNotEmpty) {
+      _homeCandidates = _unique(
+        discoveries.followedBy(_homeCandidates),
+      ).take(180).toList();
+    }
     final pool = _unique(
       discoveries
           .followedBy(home.take(180))
+          .followedBy(_homeCandidates)
           .followedBy(library)
           .followedBy(history)
           .where(
@@ -678,9 +781,20 @@ class AppState extends PlaybackEngine {
                 uncachedPlaybackIssue(track) == null,
           ),
     );
-    if (pool.isEmpty) return;
+    if (pool.isEmpty) {
+      if (isDesktop) {
+        final filtered = home.where((t) => allowsRecommendation(t)).toList();
+        if (filtered.length != home.length) {
+          home = filtered;
+          _storeHome();
+          if (notify) _changed();
+        }
+      }
+      return;
+    }
     final discovered = {
       ..._homeDiscovery,
+      ..._homeCandidates.map((track) => track.key),
       ...discoveries.map((track) => track.key),
     };
     final sources = pool
@@ -704,7 +818,8 @@ class AppState extends PlaybackEngine {
       'home.local pool=${pool.length} front=${front.length} '
       'discovery=${front.where((track) => sources.contains(track.key) && !liked(track)).length} '
       'liked=${front.where(liked).length} artists=${front.map((t) => t.artist).toSet().length} '
-      'covers=${front.map((t) => t.cover).toSet().length} tasteTracks=$tasteTracks',
+      'covers=${front.map((t) => t.cover).toSet().length} tasteTracks=$tasteTracks '
+      'preferences=${musicTaste.facts.length}',
     );
     final orderChanged = !listEquals(home, local);
     if (orderChanged) {
@@ -1005,8 +1120,11 @@ class AppState extends PlaybackEngine {
   void dislike(Track track) {
     if (_homeOwner != _owner) return;
     _homeRevision++;
-    downrank(track);
-    home = home.where((t) => t.key != track.key).toList();
+    downrank(track, dismissed: isDesktop);
+    refreshQueueTaste();
+    home = home
+        .where((t) => t.key != track.key && allowsRecommendation(t))
+        .toList();
     _storeHome();
     _changed();
   }
@@ -1018,7 +1136,7 @@ class AppState extends PlaybackEngine {
     }
     _homeRevision++;
     undoDownrank(track);
-    home = _unique([track, ...home]);
+    if (allowsRecommendation(track)) home = _unique([track, ...home]);
     _storeHome();
     _changed();
   }

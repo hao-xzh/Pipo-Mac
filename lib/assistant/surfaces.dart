@@ -771,6 +771,7 @@ class _ToolLogState extends State<_ToolLog> {
   @override
   Widget build(BuildContext context) {
     final expanded = _expanded ?? widget.active;
+    final desktop = isDesktop;
     final failed = widget.steps.where((step) => step.failed).length;
     final status = widget.active
         ? '执行中'
@@ -835,8 +836,11 @@ class _ToolLogState extends State<_ToolLog> {
                     ),
                   ),
                   child: Material(
-                    color: const Color(0xff1a202b),
-                    borderRadius: BorderRadius.circular(12),
+                    type: desktop
+                        ? MaterialType.transparency
+                        : MaterialType.canvas,
+                    color: desktop ? null : const Color(0xff1a202b),
+                    borderRadius: desktop ? null : BorderRadius.circular(12),
                     child: ListView.separated(
                       shrinkWrap: true,
                       primary: false,

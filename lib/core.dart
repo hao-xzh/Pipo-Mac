@@ -159,6 +159,12 @@ enum PageId {
   chat,
 }
 
+/// A local recording can refine the timing of a word-synced document.
+/// Offsets are added to lyric timestamps to obtain audio positions.
+abstract interface class LyricRecording {
+  Stream<int> alignOnsets(List<int> starts);
+}
+
 abstract class Pipo extends ChangeNotifier {
   PageId get page;
   void go(PageId page);
@@ -173,6 +179,20 @@ abstract class Pipo extends ChangeNotifier {
   Future<void> clearAudioCache();
   void restoreRecommendation(Track track);
   Future<void> setPref(String key, dynamic value);
+  int get tasteRevision;
+  Json get recommendationContext;
+  List<Track> rankEligibleTracks(List<Track> tracks);
+  String get playbackMode => pref('playbackMode', 'PlaylistLoop');
+  Future<void> updateTasteMemory(
+    String key, {
+    required int expectedRevision,
+    Json? fact,
+  });
+  bool allowsRecommendation(
+    Track track, {
+    Iterable<String> requestedArtists = const [],
+    bool specificallyRequested = false,
+  });
   Json get accounts; // provider -> {id, nickname, avatarUrl}
   Future<void> refreshAccounts({String? connectedProvider});
   Future<void> logout(String provider);
@@ -207,8 +227,21 @@ abstract class Pipo extends ChangeNotifier {
   int get positionMs;
   int get durationMs;
   ValueNotifier<int> get clock;
+  // A frame can read the current song position without updating the rest of
+  // the UI. Non-local players continue to own their published clock.
+  int? get localLyricPositionMs => null;
+  int get lyricClockRevision => 0;
+  LyricRecording? get lyricRecording => null;
   String? get error;
   Future<void> play(List<Track> tracks, {int start = 0});
+  Future<void> playHome(List<Track> tracks) => play(tracks);
+  Future<bool> playAssistantQueue(
+    List<Track> tracks, {
+    required String continuation,
+    required Json goal,
+    Set<String> requestedKeys = const {},
+    bool preserveCurrent = false,
+  });
   Future<void> jump(int index);
   Future<void> toggle();
   Future<void> next();
@@ -301,7 +334,7 @@ class _MusicCover extends ImageProvider<Uri> {
   final Uri uri;
   static final _client = IOClient(
     HttpClient()
-      ..userAgent = 'Pipo/0.4.35'
+      ..userAgent = 'Pipo/0.4.36'
       ..connectionTimeout = const Duration(seconds: 8)
       ..maxConnectionsPerHost = 6,
   );

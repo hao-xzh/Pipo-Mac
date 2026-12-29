@@ -329,6 +329,7 @@ class _TastePage extends StatelessWidget {
   );
 
   Widget _preference(Json row, {bool desktop = false}) {
+    final revision = app.tasteRevision;
     final fromSettings = row['fromSettings'] == true;
     final liked = row['liked'] == true;
     final listening = row['dimension'] == 'listening_style';
@@ -387,11 +388,9 @@ class _TastePage extends StatelessWidget {
           TextButton(
             onPressed: () async {
               try {
-                await app.setPref(
-                  'tastePreferences',
-                  _tasteRows(
-                    app.settings['tastePreferences'],
-                  ).where((fact) => fact['key'] != row['key']).toList(),
+                await app.updateTasteMemory(
+                  row['key'] as String,
+                  expectedRevision: revision,
                 );
               } catch (_) {
                 app.report('偏好删除失败，请重试');

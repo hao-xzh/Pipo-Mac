@@ -50,8 +50,14 @@ class _LyricsViewState extends State<_LyricsView>
   double _uniformOrigin = 0;
   List<double> _origins = const [];
   int _active = -1, _transitionAt = 0, _transitionDuration = 350;
-  int _mediaAt = 0, _media = 0, _position = 0, _holdUntil = 0;
+  int _mediaAt = 0, _media = 0, _rawPosition = 0, _holdUntil = 0;
   int _clockFrameAt = -1, _backstepAt = -1, _backstepDistance = 0;
+  int _clockRevision = 0;
+  LyricRecording? _recording;
+  List<_Lyric>? _timedDocument;
+  StreamSubscription<int>? _alignment;
+  int _shift = 0, _targetShift = 0;
+  bool _aligned = false;
   int _pendingSeek = -1, _confirmUntil = 0;
   int? _seekTarget;
   int _seekUntil = 0;
@@ -63,6 +69,10 @@ class _LyricsViewState extends State<_LyricsView>
 
   Pipo get _app => widget.app;
   int get _now => _time.elapsedMilliseconds;
+  // Keep the media clock in audio time. Only the lyric timeline, layout and
+  // both renderers see the adjusted document time. Seeking uses its inverse.
+  int get _position =>
+      _rawPosition <= 0 ? 0 : math.max(0, _rawPosition - _shift);
 
   @override
   void initState() {
@@ -72,23 +82,98 @@ class _LyricsViewState extends State<_LyricsView>
     if (widget.centered && widget.lines.isNotEmpty) _enterAt = _now;
     _hdr.addListener(_repaintGlyphs);
     _clock = _app.clock;
-    _media = _position = _clock.value;
-    _clockRunning = _app.playing && !_app.loading;
-    _mediaAt = _now;
+    _resetClock();
     _clock.addListener(_readClock);
+    _updateAlignment();
     _updateTicker();
+  }
+
+  void _resetClock() {
+    _media = _clock.value;
+    _mediaAt = _now;
+    _clockFrameAt = _backstepAt = -1;
+    _clockRevision = _app.lyricClockRevision;
+    _clockRunning = _app.playing && !_app.loading;
+    _rawPosition = widget.centered
+        ? _app.localLyricPositionMs ?? _media
+        : _media;
+  }
+
+  void _updateAlignment() {
+    if (!widget.centered) return;
+    final source = _app.lyricRecording;
+    final document = widget.lines;
+    final changed = source != _recording || document != _timedDocument;
+    if (changed || !widget.visible) {
+      unawaited(_alignment?.cancel());
+      _alignment = null;
+    }
+    if (changed) {
+      _timedDocument = document;
+      _recording = source;
+      _shift = _targetShift = 0;
+      _aligned = false;
+    }
+    if (source == null ||
+        !widget.visible ||
+        document.isEmpty ||
+        _aligned ||
+        _alignment != null) {
+      return;
+    }
+    // Layout has removed singer labels and separated backing vocals by then.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !widget.visible ||
+          _recording != source ||
+          _timedDocument != document ||
+          _alignment != null ||
+          _aligned) {
+        return;
+      }
+      final starts = <int>{
+        for (final line in _timeline.lines)
+          if (!line.interlude)
+            for (final word in _LyricTimeline.words(line))
+              for (final part in word.timingPartsOrSelf)
+                if (_lyricHasLettersOrDigits.hasMatch(part.text)) part.start,
+      }.toList()..sort();
+      _alignment = source.alignOnsets(starts).listen((shift) {
+        if (!mounted ||
+            _app.lyricRecording != source ||
+            _timedDocument != document) {
+          return;
+        }
+        _targetShift = shift;
+        _fadeUntil = _now + 260;
+        _updateTicker();
+      }, onDone: () => _aligned = true);
+    });
   }
 
   @override
   void didUpdateWidget(covariant _LyricsView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _updateAlignment();
+    final changedClock = _clock != _app.clock;
+    if (changedClock) {
+      _clock.removeListener(_readClock);
+      _clock = _app.clock;
+      _clock.addListener(_readClock);
+      _resetClock();
+      _holdUntil = 0;
+      _seekTarget = null;
+      _macSeekSlot = -1;
+      _fling = null;
+      _active = -1;
+      _follow(_mediaAt, direct: true);
+    }
     if (widget.centered) {
       final running = _app.playing && !_app.loading;
-      if (running != _clockRunning) {
-        _clockRunning = running;
-        _clockFrameAt = _backstepAt = -1;
-        _media = _clock.value;
-        _mediaAt = _now;
+      if (running != _clockRunning ||
+          (widget.visible && !oldWidget.visible) ||
+          (widget.lines.isNotEmpty && oldWidget.lines.isEmpty)) {
+        _resetClock();
         _fadeUntil = _now + 260;
       }
       if (widget.translation != oldWidget.translation) {
@@ -97,25 +182,12 @@ class _LyricsViewState extends State<_LyricsView>
       }
       if (widget.lines.isNotEmpty && oldWidget.lines.isEmpty) _enterAt = _now;
     }
-    if (_clock != _app.clock) {
-      _clock.removeListener(_readClock);
-      _clock = _app.clock;
-      _clock.addListener(_readClock);
-      _media = _position = _clock.value;
-      _mediaAt = _now;
-      _clockFrameAt = _backstepAt = -1;
-      _holdUntil = 0;
-      _seekTarget = null;
-      _macSeekSlot = -1;
-      _fling = null;
-      _active = -1;
-      _follow(_mediaAt, direct: true);
-    }
     _updateTicker();
   }
 
   @override
   void dispose() {
+    unawaited(_alignment?.cancel());
     _clock.removeListener(_readClock);
     _ticker.dispose();
     _hdr.removeListener(_repaintGlyphs);
@@ -156,7 +228,10 @@ class _LyricsViewState extends State<_LyricsView>
         _macSeekSlot >= 0 &&
         !_macSeekAcknowledged &&
         (value - _macSeekAudioStart(_macSeekSlot)).abs() <= 80;
-    final jump = selectedSeek || (value - _position).abs() > 750;
+    final discontinuity =
+        widget.centered && _clockRevision != _app.lyricClockRevision;
+    final jump =
+        discontinuity || selectedSeek || (value - _rawPosition).abs() > 750;
     _media = value;
     _mediaAt = now;
     if (_macPlayer &&
@@ -169,7 +244,10 @@ class _LyricsViewState extends State<_LyricsView>
       _seekTarget = null;
     }
     if (jump || !_app.playing) {
-      _position = value;
+      _clockRevision = _app.lyricClockRevision;
+      _rawPosition = widget.centered
+          ? _app.localLyricPositionMs ?? value
+          : value;
       _clockFrameAt = _backstepAt = -1;
       final previous = _active;
       final reflowed = widget.centered && _reflow(now);
@@ -196,12 +274,20 @@ class _LyricsViewState extends State<_LyricsView>
       return _media;
     }
     final dt = now - last;
-    final media = _media + math.min<int>(1200, now - _mediaAt);
-    if (last < 0 || dt >= 500) {
+    // Sample the actual clip on this frame. The progress notifier can be
+    // hundreds of milliseconds old or silent while the queue is being staged.
+    final local = _app.localLyricPositionMs;
+    final media =
+        local ??
+        (_app.externalPlayback
+            ? _app.positionMs
+            : _media + math.min<int>(420, now - _mediaAt));
+    if (last < 0 || dt >= 500 || _clockRevision != _app.lyricClockRevision) {
+      _clockRevision = _app.lyricClockRevision;
       _backstepAt = -1;
       return media;
     }
-    final behind = _position - media;
+    final behind = _rawPosition - media;
     if (behind > 80) {
       if (_backstepAt < 0) {
         _backstepAt = now;
@@ -212,20 +298,22 @@ class _LyricsViewState extends State<_LyricsView>
           _backstepDistance <= 1200 &&
           held < 1200 &&
           _backstepDistance - behind >= held * .5;
-      if (held < 140 || catchingUp) return _position;
+      if (held < 140 || catchingUp) return _rawPosition;
       _backstepAt = -1;
       return media;
     }
     _backstepAt = -1;
-    final predicted = _position + dt;
+    final predicted = _rawPosition + dt;
     final error = media - predicted;
-    if (dt > 64 || error.abs() > 48 || now - _mediaAt >= 1200) {
-      return math.max(_position, media);
+    if (dt > 64 ||
+        error.abs() > 48 ||
+        (local == null && now - _mediaAt >= 420)) {
+      return math.max(_rawPosition, media);
     }
     final filtered = predicted + error * (dt / 42).clamp(.18, 1.0);
     final limit = math.min<int>(dt, 10);
     return math.max(
-      _position,
+      _rawPosition,
       filtered.round().clamp(media - limit, media + limit),
     );
   }
@@ -240,15 +328,24 @@ class _LyricsViewState extends State<_LyricsView>
     final seek = _seekTarget;
     if (seek != null && now >= _seekUntil) {
       _seekTarget = null;
-      _position = _media;
+      _rawPosition = _media;
     }
     final elapsed = _app.playing && !_app.loading
         ? math.min(420, now - _mediaAt)
         : 0;
     final media = _media + elapsed;
-    _position = widget.centered
+    final lastFrame = _clockFrameAt;
+    _rawPosition = widget.centered
         ? _desktopPosition(now)
-        : _seekTarget ?? math.max(_media, math.max(_position, media));
+        : _seekTarget ?? math.max(_media, math.max(_rawPosition, media));
+    if (_shift != _targetShift && _macSeekSlot < 0) {
+      // Ease into a late result without jumping a syllable or rewinding the
+      // sweep. An actual seek/pause can immediately use the new anchor.
+      final step = lastFrame < 0 || !_clockRunning
+          ? 600
+          : math.max(1, (now - lastFrame) ~/ 2);
+      _shift += (_targetShift - _shift).clamp(-step, step);
+    }
     final reflowed = widget.centered && _reflow(now);
     if (_fling case final fling?) {
       final age = (now - _flingAt) / 1000;
@@ -539,7 +636,7 @@ class _LyricsViewState extends State<_LyricsView>
     final line = _slots[index].line;
     return math.max(
       0,
-      _LyricTimeline.words(line).firstOrNull?.start ?? line.start,
+      (_LyricTimeline.words(line).firstOrNull?.start ?? line.start) + _shift,
     );
   }
 
@@ -555,7 +652,7 @@ class _LyricsViewState extends State<_LyricsView>
           _timeline.isActive(index, _position) &&
           _position < _timeline.start(current);
       final seekPlayer =
-          audioStart > _position || (index != current && !previewingNext);
+          audioStart > _rawPosition || (index != current && !previewingNext);
       _startBrowse(index);
       _pendingSeek = -1;
       _holdUntil = 0;
@@ -579,7 +676,7 @@ class _LyricsViewState extends State<_LyricsView>
     if (!(_position >= line.start && _position < line.end)) {
       _seekTarget = line.start;
       _seekUntil = now + 500;
-      _position = line.start;
+      _rawPosition = line.start;
       unawaited(_app.seek(line.start));
     }
     _active = -1;

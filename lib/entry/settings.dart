@@ -398,7 +398,7 @@ class _SettingsState extends State<_Settings> {
     Padding(
       padding: EdgeInsets.only(top: _desktopEntry ? 12 : 0, bottom: 8),
       child: Text(
-        'Pipo 选歌和聊天时会参考这些信息',
+        _desktopEntry ? '音乐偏好会同步到口味库，用于首页推荐、AI 选歌和自动续歌' : 'Pipo 选歌和聊天时会参考这些信息',
         style: TextStyle(color: _entryMuted, fontSize: 13),
       ),
     ),
