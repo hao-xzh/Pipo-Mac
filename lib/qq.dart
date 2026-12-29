@@ -419,7 +419,8 @@ class _Authorize extends StatefulWidget {
 }
 
 class _AuthorizeState extends State<_Authorize> {
-  static const wechatId = 'wx48db31d50e334801';
+  static const wechatId = String.fromEnvironment('PIPO_WECHAT_APP_ID');
+  static final _hasWechat = RegExp(r'^wx[0-9a-fA-F]{16}$').hasMatch(wechatId);
   static final _redirect = Uri.https('y.qq.com', '/portal/wx_redirect.html');
   static const _loadFailed = '二维码加载失败，请检查网络后刷新';
   static Future<inapp.WebViewEnvironment>? _windowsEnvironment;
@@ -444,6 +445,7 @@ class _AuthorizeState extends State<_Authorize> {
       url.path == _redirect.path;
 
   void _open(bool wx) {
+    if (wx && !_hasWechat) return;
     _expiry?.cancel();
     wechat = wx;
     error = null;
@@ -663,6 +665,8 @@ class _AuthorizeState extends State<_Authorize> {
       if (!_isActive(id)) return;
       message = Qq._localMac
           ? '无法在这台 Mac 上安全保存登录状态，请重试'
+          : defaultTargetPlatform == TargetPlatform.windows
+          ? '无法保存 QQ 音乐登录状态，请检查 Windows 凭据管理器后重试'
           : '无法保存 QQ 音乐登录状态，请检查系统钥匙串后重试';
       setState(() => _saving = true);
       await WidgetsBinding.instance.endOfFrame;
@@ -715,16 +719,19 @@ class _AuthorizeState extends State<_Authorize> {
             constraints: const BoxConstraints(maxWidth: 620),
             child: Column(
               children: [
-                SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('QQ 扫码')),
-                    ButtonSegment(value: true, label: Text('微信扫码')),
-                  ],
-                  selected: {wechat},
-                  onSelectionChanged: busy
-                      ? null
-                      : (s) => setState(() => _open(s.first)),
-                ),
+                if (_hasWechat)
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('QQ 扫码')),
+                      ButtonSegment(value: true, label: Text('微信扫码')),
+                    ],
+                    selected: {wechat},
+                    onSelectionChanged: busy
+                        ? null
+                        : (s) => setState(() => _open(s.first)),
+                  )
+                else
+                  const Text('QQ 扫码'),
                 const SizedBox(height: 20),
                 if (error != null)
                   Text(error!, style: const TextStyle(color: muted)),

@@ -1,8 +1,8 @@
-# Pipo for Mac
+# Pipo
 
 一款从翻唱片开始的桌面音乐播放器。把鼠标移到封面上，看歌名随 CD 盒一起浮起。选中一张，唱片从盒里抽出，转到歌词前方。收起播放器，音乐留在窗口底部，随时可以接着翻。
 
-**Apple Silicon · macOS 13 及以上**　[从源码启动](#从源码启动) · [使用许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
+**Windows 10 / 11 x64 · macOS 13 及以上（Apple Silicon）**　[Windows 安装](#windows-安装) · [Mac 启动](#mac-从源码启动) · [许可](LICENSE)
 
 ![Pipo 首页，错落的透明 CD 盒、左侧导航与底部迷你播放器](docs/images/home.jpg)
 
@@ -30,7 +30,20 @@
 
 在「设置 → 服务商与模型」配置自己的模型后，可以从左侧的「音乐助手」新建对话、按场景找歌。首页还可请模型对最多 18 首候选重新排序。这一步会向你选定的服务商发送候选序号、歌名、艺人和简短的口味摘要。对话内容也由所选服务处理，可能产生费用。未配置模型时仍可使用本地排序。
 
-## 从源码启动
+## Windows 安装
+
+先把 ZIP **全部解压**到本机文件夹，打开含有 `pubspec.yaml` 的目录，双击 **[Install-Windows.cmd](Install-Windows.cmd)**。安装完成后 Pipo 会自动打开，桌面和开始菜单都能找到它。
+
+- **完整包**里有 `Pipo-Setup-x64.exe` 和同名的 `.sha256` 文件。脚本先检查文件是否完整，再启动安装程序。使用这个包无需安装编译工具。
+- **从 GitHub 下载的源码**不含安装程序。双击同一个脚本后，首次会联网准备工具、编译并安装。建议预留 30 GB 空间，按 Windows 提示确认工具安装。如果电脑由单位管理，请先核实软件安装权限。
+
+更新前先退出 Pipo。安装程序只替换当前用户的应用文件，账号、偏好和音乐缓存单独保存。可在 Windows「设置 → 应用 → 已安装的应用」中卸载。详见 [Windows 构建与安装说明](docs/windows.md)。
+
+## 可选的微信扫码
+
+默认构建的 QQ 音乐登录页仅显示「QQ 扫码」。如有获授权且与现有回调地址匹配的微信网站应用，在本地构建前设置环境变量 `PIPO_WECHAT_APP_ID`。Windows 和 Mac 构建脚本都会读取它，重新构建后才会显示「微信扫码」。该变量仅用于公开的客户端标识，值会编入应用。不要填写 AppSecret、登录令牌或个人账号信息。详见[微信开放平台网站应用登录说明](https://developers.weixin.qq.com/doc/oplatform/Website_App/WeChat_Login/Wechat_Login.html)。
+
+## Mac 从源码启动
 
 使用 Apple Silicon Mac，准备好 Git、Flutter、完整的 Xcode（含 macOS SDK 和 Metal Toolchain）、CocoaPods 以及通过 rustup 安装的 Rust 工具链。以下构建使用 Flutter 3.41.6、Dart 3.11、Xcode 27.1、CocoaPods 1.16.2 和 Rust 1.95.0。
 

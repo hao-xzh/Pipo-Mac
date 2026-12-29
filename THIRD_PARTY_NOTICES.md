@@ -18,6 +18,8 @@ Flutter、Dart、CocoaPods 和 Rust 依赖的具体版本分别见 [pubspec.lock
 - 音频变速与变调使用 [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) 和 Signalsmith Linear，见 [Stretch](assets/licenses/signalsmith-stretch.txt)、[Linear](assets/licenses/signalsmith-linear.txt) 及 [Rust 封装](assets/licenses/signalsmith-stretch-rs.txt) 的许可。
 - [Symphonia](https://github.com/pdeljanov/Symphonia) 负责音频解码，适用 [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/)。各组件的源码和版本可按 Cargo.lock 中的包名及版本在 [crates.io](https://crates.io/) 查阅。
 - Flutter SDK、Flutter 插件及其原生组件的许可证随相应依赖提供。可通过 [pub.dev](https://pub.dev/) 查阅插件的来源与许可。
+- Windows 版使用 [just_audio_windows](https://pub.dev/packages/just_audio_windows) 和 [audio_service_win](https://pub.dev/packages/audio_service_win)。构建时在临时目录修正 just_audio_windows 0.2.4 的片段起止时间读取，保留上游许可，未改动共享的包缓存。
+- Windows 安装程序由 [NSIS](https://nsis.sourceforge.io/License) 生成。应用目录中的 Microsoft Visual C++ 运行库按 [Microsoft 分发条款](https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files) 提供。QQ 音乐的扫码窗口使用 [Microsoft Edge WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)。Microsoft 组件各自适用其许可。
 
 ## 音乐和第三方服务
 

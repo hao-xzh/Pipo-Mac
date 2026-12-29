@@ -10,7 +10,15 @@ fi
 flutter pub get --enforce-lockfile
 bash tool/build_native.sh
 export XCODE_XCCONFIG_FILE="$root/tool/arm64.xcconfig"
-flutter build macos --profile --no-pub
+build_args=(macos --profile --no-pub)
+if [[ -n "${PIPO_WECHAT_APP_ID:-}" ]]; then
+  if [[ ! "$PIPO_WECHAT_APP_ID" =~ ^wx[0-9a-fA-F]{16}$ ]]; then
+    echo 'PIPO_WECHAT_APP_ID 格式不正确，请只填写微信网站应用的公开 AppID。' >&2
+    exit 1
+  fi
+  build_args+=("--dart-define=PIPO_WECHAT_APP_ID=$PIPO_WECHAT_APP_ID")
+fi
+flutter build "${build_args[@]}"
 app="$root/build/macos/Build/Products/Profile/Pipo.app"
 # Some incremental builds replace the Flutter framework after the local
 # signature is generated. Re-seal only this project's ad-hoc bundle.

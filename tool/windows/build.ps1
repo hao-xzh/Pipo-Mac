@@ -40,6 +40,13 @@ foreach ($symbol in @('pipo_apple_bridge_invoke', 'pipo_apple_bridge_free')) {
     if (-not ($exports -match "\b$symbol\b")) { throw "音频引擎缺少 $symbol" }
 }
 Write-Host '[3/4] 构建 Pipo Release'
-Invoke-Checked 'flutter.bat' @('build', 'windows', '--release', '--no-pub')
+$buildArgs = @('build', 'windows', '--release', '--no-pub')
+if ($env:PIPO_WECHAT_APP_ID) {
+    if ($env:PIPO_WECHAT_APP_ID -cnotmatch '^wx[0-9a-fA-F]{16}$') {
+        throw 'PIPO_WECHAT_APP_ID 格式不正确，请只填写微信网站应用的公开 AppID。'
+    }
+    $buildArgs += "--dart-define=PIPO_WECHAT_APP_ID=$env:PIPO_WECHAT_APP_ID"
+}
+Invoke-Checked 'flutter.bat' $buildArgs
 Write-Host '[4/4] 检查运行库并创建安装程序'
 & "$PSScriptRoot\package.ps1"
