@@ -104,13 +104,13 @@ class _PipoAppState extends State<PipoApp> with WidgetsBindingObserver {
       scaffoldBackgroundColor: appBackground,
       canvasColor: appBackground,
       colorScheme: ColorScheme.dark(
-        primary: Platform.isMacOS ? DesktopPalette.gold : mint,
-        onPrimary: Platform.isMacOS
+        primary: isDesktop ? DesktopPalette.gold : mint,
+        onPrimary: isDesktop
             ? DesktopPalette.background
             : const Color(0xff062014),
-        secondary: Platform.isMacOS ? DesktopPalette.orange : mint,
+        secondary: isDesktop ? DesktopPalette.orange : mint,
         surface: appBackground,
-        onSurface: Platform.isMacOS ? DesktopPalette.paper : ink,
+        onSurface: isDesktop ? DesktopPalette.paper : ink,
       ),
       appBarTheme: AppBarTheme(
         backgroundColor: appBackground,
@@ -129,11 +129,21 @@ class _PipoAppState extends State<PipoApp> with WidgetsBindingObserver {
         const SingleActivator(LogicalKeyboardKey.escape): () {
           _navigator.currentState?.maybePop();
         },
-        const SingleActivator(LogicalKeyboardKey.keyF, meta: true): _search,
-        const SingleActivator(LogicalKeyboardKey.arrowRight, meta: true):
-            app.next,
-        const SingleActivator(LogicalKeyboardKey.arrowLeft, meta: true):
-            app.previous,
+        SingleActivator(
+          LogicalKeyboardKey.keyF,
+          meta: Platform.isMacOS,
+          control: Platform.isWindows,
+        ): _search,
+        SingleActivator(
+          LogicalKeyboardKey.arrowRight,
+          meta: Platform.isMacOS,
+          control: Platform.isWindows,
+        ): app.next,
+        SingleActivator(
+          LogicalKeyboardKey.arrowLeft,
+          meta: Platform.isMacOS,
+          control: Platform.isWindows,
+        ): app.previous,
       },
       child: Focus(
         autofocus: true,
@@ -168,7 +178,7 @@ class _PipoAppState extends State<PipoApp> with WidgetsBindingObserver {
     ),
   );
 
-  Widget _withQueueTransition(Widget navigator) => Platform.isMacOS
+  Widget _withQueueTransition(Widget navigator) => isDesktop
       ? DesktopQueueTransition(app: app, child: navigator)
       : navigator;
 }
@@ -237,7 +247,7 @@ class _TopToastState extends State<_TopToast>
       child: SafeArea(
         bottom: false,
         child: Padding(
-          padding: EdgeInsets.fromLTRB(16, Platform.isMacOS ? 5 : 14, 16, 12),
+          padding: EdgeInsets.fromLTRB(16, isDesktop ? 5 : 14, 16, 12),
           child: Align(
             alignment: Alignment.topCenter,
             child: FadeTransition(
@@ -291,7 +301,7 @@ bool _hasNavigation(PageId page) => switch (page) {
   PageId.search ||
   PageId.taste ||
   PageId.settings => true,
-  PageId.chat => Platform.isMacOS,
+  PageId.chat => isDesktop,
   _ => false,
 };
 
@@ -307,7 +317,7 @@ class _PipoRoutePage extends Page<void> {
   Route<void> createRoute(BuildContext context) {
     final entering = app.stack.length == 1;
     final player = id == PageId.player;
-    final previous = Platform.isMacOS && player && app.stack.length > 1
+    final previous = isDesktop && player && app.stack.length > 1
         ? app.stack[app.stack.length - 2]
         : null;
     final entryHero =
@@ -321,7 +331,7 @@ class _PipoRoutePage extends Page<void> {
           _ => null,
         };
     final queue = id == PageId.queue;
-    final desktopTab = Platform.isMacOS && _hasNavigation(id);
+    final desktopTab = isDesktop && _hasNavigation(id);
     final chatOverlay = id == PageId.chat && !desktopTab;
     final disabled = MediaQuery.disableAnimationsOf(context);
     double? closingFrom;
@@ -332,8 +342,8 @@ class _PipoRoutePage extends Page<void> {
         milliseconds: disabled
             ? 0
             : player
-            ? (Platform.isMacOS ? 700 : 460)
-            : queue && Platform.isMacOS
+            ? (isDesktop ? 700 : 460)
+            : queue && isDesktop
             ? 420
             : desktopTab || entering
             ? 400
@@ -347,8 +357,8 @@ class _PipoRoutePage extends Page<void> {
         milliseconds: disabled
             ? 0
             : player
-            ? (Platform.isMacOS ? 550 : 360)
-            : queue && Platform.isMacOS
+            ? (isDesktop ? 550 : 360)
+            : queue && isDesktop
             ? 325
             : desktopTab || id == PageId.welcome
             ? 400
@@ -418,8 +428,8 @@ class _PipoRoutePage extends Page<void> {
             child: child,
           );
           // The queue expands above the existing controls, within its route.
-          if (queue && Platform.isMacOS) return content;
-          if (player && Platform.isMacOS) {
+          if (queue && isDesktop) return content;
+          if (player && isDesktop) {
             final value = animation.value;
             if (animation.status.isForwardOrCompleted) {
               closingFrom = null;
@@ -559,7 +569,7 @@ class _Scene extends StatelessWidget {
   final Widget? tabBody;
   @override
   Widget build(BuildContext context) {
-    if (page == PageId.chat && !Platform.isMacOS) return AssistantPage(app);
+    if (page == PageId.chat && !isDesktop) return AssistantPage(app);
     if (page == PageId.queue) {
       return QueuePage(
         app,
@@ -598,7 +608,7 @@ class _Scene extends StatelessWidget {
           ),
           _ => BrowsePage(app, page: page),
         };
-    if (Platform.isMacOS && page != PageId.home && page != PageId.player) {
+    if (isDesktop && page != PageId.home && page != PageId.player) {
       content = Padding(
         padding: EdgeInsets.only(
           top: desktopTitleInset,
@@ -607,7 +617,7 @@ class _Scene extends StatelessWidget {
         child: content,
       );
     }
-    if (tabs && Platform.isMacOS) {
+    if (tabs && isDesktop) {
       final library = page == PageId.library;
       final home = page == PageId.home;
       if (!library && !home) {
@@ -676,7 +686,7 @@ class _Scene extends StatelessWidget {
         ],
       );
     }
-    if (!Platform.isMacOS &&
+    if (!isDesktop &&
         !keyboard &&
         app.stack.length > 1 &&
         page == app.page &&
@@ -731,7 +741,7 @@ class _PipoRoute extends PageRouteBuilder<void> {
   Widget buildModalBarrier() {
     // The expanded queue supplies its own outside-tap region. The original
     // transport below it must keep receiving pointer and accessibility input.
-    if (Platform.isMacOS && settings.name == PageId.queue.name) {
+    if (isDesktop && settings.name == PageId.queue.name) {
       return const SizedBox.shrink();
     }
     return super.buildModalBarrier();

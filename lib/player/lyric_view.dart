@@ -849,7 +849,7 @@ class _LyricsViewState extends State<_LyricsView>
           _painted = visible;
         }
         final scale = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.5);
-        final onMac = Theme.of(context).platform == TargetPlatform.macOS;
+        final onMac = isDesktop;
         final topFade = widget.centered
             ? box.maxHeight * .05
             : onMac

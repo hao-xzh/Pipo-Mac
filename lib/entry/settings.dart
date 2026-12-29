@@ -492,7 +492,7 @@ class _SettingsState extends State<_Settings> {
   @override
   Widget build(BuildContext context) => _EntrySurface(
     title: '设置',
-    hasNavigation: defaultTargetPlatform == TargetPlatform.macOS,
+    hasNavigation: isDesktop,
     coverSource: app.playlists.firstOrNull?.cover,
     onBack: app.back,
     body: LayoutBuilder(

@@ -11,9 +11,7 @@ class _Welcome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) =>
-      defaultTargetPlatform == TargetPlatform.macOS
-      ? _DesktopWelcome(app)
-      : _mobile();
+      isDesktop ? _DesktopWelcome(app) : _mobile();
 
   Widget _mobile() => AnnotatedRegion<SystemUiOverlayStyle>(
     value: SystemUiOverlayStyle.dark,

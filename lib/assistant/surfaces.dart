@@ -37,7 +37,7 @@ class _AssistantPageState extends State<AssistantPage>
   void initState() {
     super.initState();
     _owner = _assistant(widget.app);
-    if (!Platform.isMacOS) {
+    if (!isDesktop) {
       _wake = AnimationController(
         vsync: this,
         duration: const Duration(milliseconds: 1080),
@@ -68,7 +68,7 @@ class _AssistantPageState extends State<AssistantPage>
 
   bool _livePreference = true;
   void _preferencesChanged() {
-    if (Platform.isMacOS && widget.app.page != PageId.chat && _dictation.busy) {
+    if (isDesktop && widget.app.page != PageId.chat && _dictation.busy) {
       unawaited(_dictation.cancel());
     }
     final enabled = widget.app.pref('liveVoiceEnabled', true);
@@ -270,7 +270,7 @@ class _AssistantPageState extends State<AssistantPage>
   }
 
   Iterable<Widget> _results(_Turn turn) sync* {
-    final desktop = Platform.isMacOS;
+    final desktop = isDesktop;
     for (final mix in turn.mixes) {
       if (desktop) {
         yield _PlaylistCard(
@@ -319,7 +319,7 @@ class _AssistantPageState extends State<AssistantPage>
     final call = _owner.live;
     final wake = _wake;
     final body = Material(
-      color: Platform.isMacOS ? DesktopPalette.background : _chatBg,
+      color: isDesktop ? DesktopPalette.background : _chatBg,
       child: SafeArea(
         child: call.active
             ? _CallPanel(call: call, minimize: _close)
@@ -357,7 +357,7 @@ class _AssistantPageState extends State<AssistantPage>
   }
 
   Widget _conversation(BuildContext context) {
-    final desktop = Platform.isMacOS;
+    final desktop = isDesktop;
     final empty = _owner.hydrated && _owner.messages.isEmpty && !_owner.pending;
     final centered = desktop && empty;
     final thread = Column(
@@ -397,11 +397,11 @@ class _AssistantPageState extends State<AssistantPage>
   }
 
   Widget _header() => Padding(
-    padding: EdgeInsets.symmetric(horizontal: Platform.isMacOS ? 24 : 12),
+    padding: EdgeInsets.symmetric(horizontal: isDesktop ? 24 : 12),
     child: Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        if (Platform.isMacOS)
+        if (isDesktop)
           const Text(
             '音乐助手',
             style: TextStyle(
@@ -461,7 +461,7 @@ class _AssistantPageState extends State<AssistantPage>
   );
 
   Widget _transcript() {
-    final desktop = Platform.isMacOS;
+    final desktop = isDesktop;
     final turns = _owner.messages;
     if (turns.isEmpty && !_owner.pending) {
       return _owner.hydrated
@@ -570,7 +570,7 @@ class _AssistantPageState extends State<AssistantPage>
   }
 
   Widget _suggested() => Padding(
-    padding: Platform.isMacOS
+    padding: isDesktop
         ? const EdgeInsets.only(top: 14)
         : const EdgeInsets.fromLTRB(14, 0, 14, 8),
     child: SingleChildScrollView(
@@ -615,7 +615,7 @@ class _AssistantPageState extends State<AssistantPage>
           !_owner.starting && (_owner.pending || _input.text.trim().isNotEmpty);
       final listening = _dictation.busy;
       final inputHint = _owner.messages.isEmpty ? '想听什么，直接告诉我' : '输入消息…';
-      final desktop = Platform.isMacOS;
+      final desktop = isDesktop;
       final border = BorderSide(color: _accent.withValues(alpha: .42));
       final voice = _canCall && !listening
           ? PopupMenuButton<String>(

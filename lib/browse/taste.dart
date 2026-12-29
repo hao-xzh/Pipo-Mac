@@ -101,7 +101,7 @@ class _TastePage extends StatelessWidget {
       library,
     ).take(8).map((e) => e.$1).toList();
     final tasteArtists = libraryArtists.isNotEmpty ? libraryArtists : recent;
-    if (defaultTargetPlatform == TargetPlatform.macOS) {
+    if (isDesktop) {
       return _DesktopTastePage(
         profile: profile,
         genres: displayGenres,
@@ -232,7 +232,7 @@ class _TastePage extends StatelessWidget {
           bottom: false,
           child: Column(
             children: [
-              if (defaultTargetPlatform != TargetPlatform.macOS)
+              if (!isDesktop)
                 SizedBox(
                   height: 48,
                   child: Stack(

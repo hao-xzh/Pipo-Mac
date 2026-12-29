@@ -206,7 +206,7 @@ class _CoverPalette {
   }) {
     final pixels = artwork.bytes;
     final width = artwork.width, height = artwork.height;
-    final mac = !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+    final mac = !kIsWeb && isDesktop;
     final sourceAspect = width / height;
     final cropWidth = math.min(1.0, aspect / sourceAspect);
     final cropHeight = math.min(1.0, sourceAspect / aspect);
@@ -496,7 +496,7 @@ class _PlayerPicture extends StatelessWidget {
             child: AnimatedSwitcher(
               duration:
                   !kIsWeb &&
-                      defaultTargetPlatform == TargetPlatform.macOS &&
+                      isDesktop &&
                       MediaQuery.disableAnimationsOf(context)
                   ? Duration.zero
                   : _coverFade,

@@ -46,4 +46,4 @@ part 'player/screen.dart';
 part 'player/shelf.dart';
 part 'player/shelf_geometry.dart';
 
-bool get _macPlayer => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+bool get _macPlayer => !kIsWeb && isDesktop;

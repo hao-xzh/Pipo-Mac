@@ -3,6 +3,10 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/io_client.dart';
+import 'package:path/path.dart' as path;
+
+bool get isDesktop => Platform.isMacOS || Platform.isWindows;
+bool isLocalPath(String value) => path.isAbsolute(value);
 
 const bg = Color(0xff070b12),
     ink = Color(0xfff3f5f7),
@@ -22,14 +26,19 @@ abstract final class DesktopPalette {
 
   static TextStyle heading(double size) => TextStyle(
     fontFamily: 'Songti SC',
-    fontFamilyFallback: const ['STSong', 'Baskerville'],
+    fontFamilyFallback: const [
+      'STSong',
+      'Baskerville',
+      'SimSun',
+      'Microsoft YaHei UI',
+    ],
     color: paper,
     fontWeight: FontWeight.w600,
     fontSize: size,
   );
 }
 
-Color get appBackground => Platform.isMacOS ? DesktopPalette.background : bg;
+Color get appBackground => isDesktop ? DesktopPalette.background : bg;
 
 const flipCurve = Cubic(.32, .72, 0, 1), closeCurve = Cubic(.6, .04, .22, 1);
 const defaultCover = 'assets/login-music-classics-handdrawn.webp';
@@ -274,7 +283,7 @@ ImageProvider coverProvider(String source) {
       : source.replaceFirst('http://', 'https://');
   final uri = Uri.tryParse(url);
   if (uri?.scheme == 'file') return FileImage(File(uri!.toFilePath()));
-  if (url.startsWith('/')) return FileImage(File(source));
+  if (isLocalPath(url)) return FileImage(File(source));
   if (uri != null &&
       uri.scheme == 'https' &&
       (uri.host.endsWith('.music.126.net') ||
@@ -312,7 +321,7 @@ class _MusicCover extends ImageProvider<Uri> {
     final bytes = await _client
         .readBytes(key, headers: const {HttpHeaders.acceptHeader: 'image/*'})
         .timeout(const Duration(seconds: 15));
-    if (Platform.isMacOS && bytes.isNotEmpty && bytes.length <= _budget ~/ 3) {
+    if (isDesktop && bytes.isNotEmpty && bytes.length <= _budget ~/ 3) {
       while (_recent.length >= 128 || _retained + bytes.length > _budget) {
         _retained -= _recent.remove(_recent.keys.first)!.length;
       }

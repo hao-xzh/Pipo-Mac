@@ -872,7 +872,7 @@ class _ToolTurn {
       return _failed(playbackError);
     }
     if (['insert', 'append', 'replace', 'play'].contains(operation)) {
-      if (Platform.isMacOS) {
+      if (isDesktop) {
         _recordPlaylist(tracks, inserted: operation == 'insert');
       } else {
         cards?.addAll(
@@ -1183,7 +1183,7 @@ class _ToolTurn {
           };
         }
       }
-      if (Platform.isMacOS) _recordPlaylist(tracks);
+      if (isDesktop) _recordPlaylist(tracks);
       return {'ok': true, 'message': '已创建歌单', 'playlist': playlist.toJson()};
     }
     final playlist = _playlist(args);

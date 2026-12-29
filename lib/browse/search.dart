@@ -140,7 +140,7 @@ class _SearchPageState extends State<_SearchPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (defaultTargetPlatform == TargetPlatform.macOS) {
+    if (isDesktop) {
       return _desktopContent(context);
     }
     return SafeArea(

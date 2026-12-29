@@ -313,7 +313,7 @@ class _MiniDockState extends State<_MiniDock> {
       app.go(target, showLyrics: showLyrics);
     }
 
-    if (Platform.isMacOS) {
+    if (isDesktop) {
       return DesktopDock(
         app,
         track: track,

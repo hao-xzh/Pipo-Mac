@@ -46,3 +46,8 @@ macos/.symlinks/
 *.xcarchive/
 *.xcresult/
 *.profraw
+# Local, private Windows installation payloads
+/Pipo-Setup-x64.exe
+/Pipo-Setup-x64.exe.sha256
+*.pdb
+*.ilk

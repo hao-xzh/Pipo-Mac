@@ -184,7 +184,7 @@ class _LibraryPageState extends State<_LibraryPage>
   }
 
   void _selectFilter(_LibrarySource source) {
-    if (defaultTargetPlatform == TargetPlatform.macOS &&
+    if (isDesktop &&
         source == _LibrarySource.cloud &&
         app.accounts['netease'] != null) {
       // The cloud is one collection. Preserve the current shelf for Back and
@@ -194,7 +194,7 @@ class _LibraryPageState extends State<_LibraryPage>
     }
     if (source == _filter) return;
     setState(() {
-      if (defaultTargetPlatform == TargetPlatform.macOS) {
+      if (isDesktop) {
         _selections.remove(source);
       }
       _filter = source;
@@ -260,10 +260,7 @@ class _LibraryPageState extends State<_LibraryPage>
       _detailMotion.value = 1;
     } else {
       _detailMotion.duration = Duration(
-        milliseconds:
-            defaultTargetPlatform == TargetPlatform.macOS && group != null
-            ? 650
-            : 500,
+        milliseconds: isDesktop && group != null ? 650 : 500,
       );
       _detailMotion.forward(from: 0);
     }
@@ -328,10 +325,7 @@ class _LibraryPageState extends State<_LibraryPage>
         : groups.where((group) => group.key == detailKey).firstOrNull ??
               _detail;
     return PopScope(
-      canPop:
-          !showing ||
-          (defaultTargetPlatform != TargetPlatform.macOS &&
-              app.page != PageId.library),
+      canPop: !showing || (!isDesktop && app.page != PageId.library),
       onPopInvokedWithResult: (popped, _) {
         if (!popped && showing && app.page == PageId.library) {
           unawaited(_close());
@@ -344,7 +338,7 @@ class _LibraryPageState extends State<_LibraryPage>
           children: [
             IgnorePointer(
               ignoring: showing,
-              child: defaultTargetPlatform == TargetPlatform.macOS
+              child: isDesktop
                   ? AnimatedBuilder(
                       animation: Listenable.merge([_detailMotion, _edge]),
                       builder: (_, shelf) => Visibility(
@@ -391,7 +385,7 @@ class _LibraryPageState extends State<_LibraryPage>
                   final origin = _sourceRect;
                   // A closed case and its stack move independently across the
                   // whole stage. Only the mobile panel needs a growing clip.
-                  if (defaultTargetPlatform == TargetPlatform.macOS) {
+                  if (isDesktop) {
                     return Positioned.fill(
                       child: Transform.translate(
                         offset: Offset(_edge.value * constraints.maxWidth, 0),
@@ -455,9 +449,7 @@ class _LibraryPageState extends State<_LibraryPage>
   }
 
   Widget _detailFocus(Widget detail) =>
-      defaultTargetPlatform == TargetPlatform.macOS
-      ? FocusScope(autofocus: true, child: detail)
-      : detail;
+      isDesktop ? FocusScope(autofocus: true, child: detail) : detail;
 
   Widget _library(List<_PlaylistGroup> groups, double width) {
     final filter = _filter;
@@ -486,7 +478,7 @@ class _LibraryPageState extends State<_LibraryPage>
       _LibrarySource.cloud => app.accounts['netease'] != null,
       _ => app.accounts[provider] != null || visible.isNotEmpty,
     };
-    if (defaultTargetPlatform == TargetPlatform.macOS) {
+    if (isDesktop) {
       return _desktopLibrary(visible, width, connected: connected);
     }
     final selected = _selections[filter] ?? visible.firstOrNull?.key;

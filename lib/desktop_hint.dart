@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show PointerEnterEvent;
 import 'package:flutter/material.dart';
 
+import 'core.dart' show isDesktop;
+
 // A desktop tooltip can outlive the tab under the pointer. Keep the accessible
 // name on its button and paint only the floating label in the overlay, without
 // reparenting a semantics node across routes (flutter/flutter#187198).
@@ -104,7 +106,7 @@ class _DesktopHintState extends State<DesktopHint> {
 
   @override
   Widget build(BuildContext context) {
-    if (defaultTargetPlatform != TargetPlatform.macOS || kIsWeb) {
+    if (!isDesktop || kIsWeb) {
       return Tooltip(
         message: widget.message,
         excludeFromSemantics: widget.excludeFromSemantics,

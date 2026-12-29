@@ -3,7 +3,7 @@ part of '../entry.dart';
 const _entryFieldInk = Color(0xffe9efff);
 const _entryFieldDim = Color(0x66e9efff);
 const _entryRule = Color(0x1affffff);
-bool get _desktopEntry => defaultTargetPlatform == TargetPlatform.macOS;
+bool get _desktopEntry => isDesktop;
 Color get _entryAccent => _desktopEntry ? DesktopPalette.gold : mint;
 Color get _entryMuted => _desktopEntry ? DesktopPalette.muted : muted;
 

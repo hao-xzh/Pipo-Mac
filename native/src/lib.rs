@@ -1,5 +1,8 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
+use std::ffi::{c_char, CStr, CString};
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -1148,9 +1151,6 @@ fn error_json(message: String) -> String {
     json!({ "error": message }).to_string()
 }
 
-use std::ffi::{c_char, CStr, CString};
-use std::os::unix::fs::DirBuilderExt;
-
 // Both arguments are caller-owned, NUL-terminated UTF-8 strings. The caller
 // must release the returned string with pipo_apple_bridge_free.
 #[no_mangle]
@@ -1211,12 +1211,11 @@ fn apple_init(arguments: &Value) -> String {
     if !directory.is_absolute() {
         return apple_error("invalid_arguments");
     }
-    if std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&directory)
-        .is_err()
-    {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    if builder.create(&directory).is_err() {
         return apple_error("data_directory_unavailable");
     }
     let Ok(directory) = directory.canonicalize() else {

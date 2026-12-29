@@ -47,7 +47,7 @@ class _HomePageState extends State<_HomePage> with TickerProviderStateMixin {
   _ExtractedDisc? _extracted;
   int? _openingIndex;
   _WallGrid? _latestGrid;
-  bool get _mac => defaultTargetPlatform == TargetPlatform.macOS;
+  bool get _mac => isDesktop;
   late bool _hasWall = _canFillWall(_tracks);
   final _hover = ValueNotifier<Track?>(null);
 

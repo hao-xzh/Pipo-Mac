@@ -5,8 +5,11 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart' as inapp;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as path;
+import 'package:path_provider/path_provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'core.dart';
@@ -418,7 +421,9 @@ class _Authorize extends StatefulWidget {
 class _AuthorizeState extends State<_Authorize> {
   static const wechatId = 'wx48db31d50e334801';
   static final _redirect = Uri.https('y.qq.com', '/portal/wx_redirect.html');
-  late WebViewController controller;
+  static const _loadFailed = '二维码加载失败，请检查网络后刷新';
+  static Future<inapp.WebViewEnvironment>? _windowsEnvironment;
+  late Widget _webView;
   bool wechat = false, busy = false;
   bool _saving = false, _closed = false;
   String? error;
@@ -516,22 +521,39 @@ class _AuthorizeState extends State<_Authorize> {
       return NavigationDecision.prevent;
     }
 
-    controller = WebViewController();
+    NavigationDecision navigate(Uri? url, {required bool topLevel}) {
+      if (!_isActive(id) || url == null || url.scheme != 'https') {
+        return NavigationDecision.prevent;
+      }
+      if (!_isCallback(url)) return NavigationDecision.navigate;
+      return receiveCallback(url, topLevel: topLevel);
+    }
+
+    void onTopLevelUrlChanged(Uri? url) {
+      if (url != null && _isCallback(url)) {
+        receiveCallback(url, topLevel: true);
+      }
+    }
+
+    bool isActive() => _isActive(id) && awaitingCallback;
+    _expiry = Timer(const Duration(minutes: 3), () {
+      fail('扫码已超时，请刷新二维码后重试');
+    });
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      _webView = const SizedBox.shrink();
+      unawaited(
+        _openWindows(uri, id, isActive, navigate, onTopLevelUrlChanged, fail),
+      );
+      return;
+    }
+
+    final controller = WebViewController();
+    _webView = WebViewWidget(key: ValueKey(id), controller: controller);
     final delegate = NavigationDelegate(
-      onNavigationRequest: (nav) {
-        final url = Uri.tryParse(nav.url);
-        if (!_isActive(id) || url == null || url.scheme != 'https') {
-          return NavigationDecision.prevent;
-        }
-        if (!_isCallback(url)) return NavigationDecision.navigate;
-        return receiveCallback(url, topLevel: nav.isMainFrame);
-      },
-      onUrlChange: (change) {
-        final url = Uri.tryParse(change.url ?? '');
-        if (url != null && _isCallback(url)) {
-          receiveCallback(url, topLevel: true);
-        }
-      },
+      onNavigationRequest: (nav) =>
+          navigate(Uri.tryParse(nav.url), topLevel: nav.isMainFrame),
+      onUrlChange: (change) =>
+          onTopLevelUrlChanged(Uri.tryParse(change.url ?? '')),
       onWebResourceError: (e) {
         // WebKit reports canceled requests and policy changes as load errors.
         if (e.isForMainFrame != true ||
@@ -539,21 +561,78 @@ class _AuthorizeState extends State<_Authorize> {
             e.errorCode == 102) {
           return;
         }
-        fail('二维码加载失败，请检查网络后刷新');
+        fail(_loadFailed);
       },
     );
-    _expiry = Timer(const Duration(minutes: 3), () {
-      fail('扫码已超时，请刷新二维码后重试');
-    });
-    unawaited(
-      _load(
-        controller,
-        delegate,
-        uri,
-        () => _isActive(id) && awaitingCallback,
-        fail,
+    unawaited(_load(controller, delegate, uri, isActive, fail));
+  }
+
+  static Future<inapp.WebViewEnvironment> _createWindowsEnvironment() async {
+    final support = await getApplicationSupportDirectory();
+    // The plugin's debug events can contain authorization URLs and headers.
+    inapp.PlatformInAppWebViewController.debugLoggingSettings.enabled = false;
+    return inapp.WebViewEnvironment.create(
+      settings: inapp.WebViewEnvironmentSettings(
+        userDataFolder: path.join(support.path, 'qq_webview2'),
       ),
     );
+  }
+
+  Future<void> _openWindows(
+    Uri uri,
+    int id,
+    bool Function() isActive,
+    NavigationDecision Function(Uri?, {required bool topLevel}) navigate,
+    void Function(Uri?) onTopLevelUrlChanged,
+    void Function(String) fail,
+  ) async {
+    final pending = _windowsEnvironment ??= _createWindowsEnvironment();
+    final inapp.WebViewEnvironment environment;
+    try {
+      environment = await pending;
+    } catch (_) {
+      if (identical(_windowsEnvironment, pending)) _windowsEnvironment = null;
+      fail(_loadFailed);
+      return;
+    }
+    if (!isActive()) return;
+    setState(() {
+      _webView = inapp.InAppWebView(
+        key: ValueKey(id),
+        webViewEnvironment: environment,
+        initialSettings: inapp.InAppWebViewSettings(
+          javaScriptEnabled: true,
+          useShouldOverrideUrlLoading: true,
+        ),
+        onWebViewCreated: (controller) async {
+          try {
+            if (!isActive()) return;
+            await controller.loadUrl(
+              urlRequest: inapp.URLRequest(url: inapp.WebUri.uri(uri)),
+            );
+          } catch (_) {
+            fail(_loadFailed);
+          }
+        },
+        shouldOverrideUrlLoading: (_, nav) async {
+          final decision = navigate(
+            nav.request.url?.uriValue,
+            topLevel: nav.isForMainFrame,
+          );
+          return decision == NavigationDecision.navigate
+              ? inapp.NavigationActionPolicy.ALLOW
+              : inapp.NavigationActionPolicy.CANCEL;
+        },
+        onUpdateVisitedHistory: (_, url, _) =>
+            onTopLevelUrlChanged(url?.uriValue),
+        onReceivedError: (_, request, error) {
+          if (request.isForMainFrame == true &&
+              error.type != inapp.WebResourceErrorType.CANCELLED) {
+            fail(_loadFailed);
+          }
+        },
+      );
+    });
   }
 
   Future<void> _load(
@@ -568,7 +647,7 @@ class _AuthorizeState extends State<_Authorize> {
       await view.setJavaScriptMode(JavaScriptMode.unrestricted);
       if (isActive()) await view.loadRequest(uri);
     } catch (_) {
-      fail('二维码加载失败，请检查网络后刷新');
+      fail(_loadFailed);
     }
   }
 
@@ -650,12 +729,7 @@ class _AuthorizeState extends State<_Authorize> {
                 if (error != null)
                   Text(error!, style: const TextStyle(color: muted)),
                 if (busy) const LinearProgressIndicator(),
-                Expanded(
-                  child: WebViewWidget(
-                    key: ValueKey(generation),
-                    controller: controller,
-                  ),
-                ),
+                Expanded(child: _webView),
               ],
             ),
           ),

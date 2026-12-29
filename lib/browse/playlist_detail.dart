@@ -109,6 +109,8 @@ class _PlaylistDetailState extends State<_PlaylistDetail> {
     try {
       final path = restore
           ? null
+          : defaultTargetPlatform == TargetPlatform.windows
+          ? await pickWindowsCover()
           : await _coverPicker.invokeMethod<String>('pick');
       if (!isCurrent() || (!restore && path == null)) return;
       picking = false;
@@ -149,7 +151,7 @@ class _PlaylistDetailState extends State<_PlaylistDetail> {
 
   Widget _actions(_PlaylistGroup group, {Color color = ink}) =>
       PopupMenuButton<String>(
-        tooltip: defaultTargetPlatform == TargetPlatform.macOS ? '' : '歌单操作',
+        tooltip: isDesktop ? '' : '歌单操作',
         icon: Icon(Icons.more_vert_rounded, color: color),
         onSelected: (value) {
           switch (value) {
@@ -241,7 +243,7 @@ class _PlaylistDetailState extends State<_PlaylistDetail> {
       onChanged: () => _load(refresh: true),
     );
 
-    if (defaultTargetPlatform == TargetPlatform.macOS) {
+    if (isDesktop) {
       return _DesktopPlaylist(
         group: group,
         cover: cover,

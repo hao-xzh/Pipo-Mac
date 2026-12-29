@@ -259,7 +259,7 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   Widget build(BuildContext context) {
     final currentRoute = ModalRoute.isCurrentOf(context) ?? true;
-    final mac = !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+    final mac = !kIsWeb && isDesktop;
     final display = View.of(context).display;
     final shortestDisplaySide =
         display.size.shortestSide / display.devicePixelRatio;
@@ -966,7 +966,7 @@ class _TrackTitle extends StatelessWidget {
         ),
       ],
     );
-    if (title.isEmpty || defaultTargetPlatform != TargetPlatform.macOS) {
+    if (title.isEmpty || !isDesktop) {
       return metadata;
     }
     return DesktopHint(

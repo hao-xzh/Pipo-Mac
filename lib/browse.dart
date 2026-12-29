@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import 'core.dart';
+import 'windows_cover.dart';
 import 'desktop_artwork.dart';
 import 'desktop_hint.dart';
 import 'desktop_disc.dart';
@@ -592,7 +593,7 @@ class _ArtworkTintState extends State<_ArtworkTint> {
   void _listen() {
     final url = widget.url;
     _sample = _cached[url];
-    final local = url.startsWith('/') || Uri.tryParse(url)?.scheme == 'file';
+    final local = isLocalPath(url) || Uri.tryParse(url)?.scheme == 'file';
     if (_sample != null || (!local && !url.startsWith('http'))) return;
     final generation = _generation;
     _stream = ResizeImage(

@@ -6,7 +6,7 @@ import 'package:http/http.dart' as http;
 import 'core.dart';
 
 abstract final class AppleMusic {
-  static bool get available => !Platform.isMacOS;
+  static bool get available => Platform.isIOS;
 
   static bool isProvider(String provider) => const {
     'apple',

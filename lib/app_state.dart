@@ -365,7 +365,7 @@ class AppState extends PlaybackEngine {
   @override
   void go(PageId destination, {bool showLyrics = false}) {
     if (page == destination) return;
-    if (Platform.isMacOS &&
+    if (isDesktop &&
         stack.length > 1 &&
         page == PageId.queue &&
         destination == PageId.player) {

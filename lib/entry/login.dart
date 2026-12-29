@@ -36,7 +36,7 @@ class _LoginState extends State<_Login> {
   bool get _phoneOk => _validPhone.hasMatch(_phone.text);
   bool get _captchaOk => _captcha.text.length >= 4 && _captcha.text.length <= 6;
   bool get _busy => _sending || _loggingIn || _openingQq;
-  bool get _desktop => defaultTargetPlatform == TargetPlatform.macOS;
+  bool get _desktop => isDesktop;
 
   int _remaining(DateTime? expiry) => expiry == null
       ? 0

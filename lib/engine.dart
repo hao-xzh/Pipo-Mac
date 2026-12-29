@@ -705,9 +705,7 @@ abstract class PlaybackEngine extends Pipo {
     }
     final media = await resolve(track);
     final stream = media.url;
-    final uri = stream.startsWith('/')
-        ? Uri.file(stream)
-        : Uri.tryParse(stream);
+    final uri = isLocalPath(stream) ? Uri.file(stream) : Uri.tryParse(stream);
     if (uri == null || !{'file', 'https', 'http'}.contains(uri.scheme)) {
       throw StateError('这首歌暂无可播放音源。');
     }
